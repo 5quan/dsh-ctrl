@@ -1,6 +1,6 @@
 # 项目交接文档（Handoff）
 
-> 更新日期：2026-11-24
+> 更新日期：2026-11-26
 
 ## 1. 当前定位与环境现状
 
@@ -31,13 +31,14 @@
 
 ### 1.3 各仓库进度盘点
 - **`5quan/dsh-memory`（平级独立仓库，进度已就绪）**：
-  - **M1–M5（含 M5.5）已全部完成**：原文归档与 FTS5、空闲切日不可变日报、按日轮转缓冲区、OpenViking L0/L1/L2 历史总览、`entities/` 实体卡、冷启动引导、每日晨报、轻量自动纠偏、M4 Dream 后台整理与回滚、M5 避坑经验 `lessons/`（`matchLessons` + `target: 'lesson:<名称>'`）、DSH `.volatile()` 实时设置开关，以及公开 Cordis 服务契约 `dshMemory`（`src/service.js`，含 `contractVersion: 1`）与日结事件 `dsh-memory/day-rolled-over`。
+  - **M1–M5.5 与 [`#13`](https://github.com/5quan/dsh-memory/issues/13) 已全部完成**：原文归档与 FTS5、空闲切日不可变日报、按日轮转缓冲区、OpenViking L0/L1/L2 历史总览、`entities/` 实体卡、冷启动引导、每日晨报、轻量自动纠偏、M4 Dream 后台整理与回滚、M5 避坑经验 `lessons/`（`matchLessons` + `target: 'lesson:<名称>'`）、DSH `.volatile()` 实时设置开关、公开 Cordis 服务契约 `dshMemory`（`src/service.js`，含 `contractVersion: 1`）与日结事件 `dsh-memory/day-rolled-over`，以及 `#13` 的 `subagent` 默认上下文隔离、工具只读边界与卡片正文检索；目前仅余 Open Issue [`#9`](https://github.com/5quan/dsh-memory/issues/9)（待实机后体验/安全优化）。
 - **`5quan/dsh-ctrl`（本仓库）**：
   - [`#1`](https://github.com/5quan/dsh-ctrl/issues/1)：`dsh-Go` 自定义渠道协议切换与错误提示跟踪。
   - [`#2`](https://github.com/5quan/dsh-ctrl/issues/2)：`[Epic]` 实现真人式个人助理（`Chief`）。
   - [`#3`](https://github.com/5quan/dsh-ctrl/issues/3)（已合入 `main` @ `57ab970`）：`tickets.sqlite` v2 状态机、4 个 Ticket 工具、权限隔离、`parts.js` 换段摘要注入。
-  - **Phase A 仓库整理已完成**：建立 `ds-bot/src/host/ctrl/` 与 `ds-bot/test/ctrl/` 隔离区并将 `tickets` 归口迁入；整理 `deploy/`；记录完整需求路线图 [ROADMAP.md](ROADMAP.md) 并完成文档校准；验证 `memory: false` 同时静音原生 `memory` 与 `learning`。
-  - **P0（`R-1.1` ~ `R-1.4`）已完成并通过单测**：实现 `ctrl/memory-bridge.js`、`ctrl/day-rollover.js` + `parts.js` 轻量 `dayRollover`、`ctrl/briefing.js`（`ctrl_briefing` 工具与防双推去重）、`ctrl/tickets.js` `ctrl_meta` 与终态复盘反哺（`npm run lint` 0 errors，`npm run test:ctrl` 13/13 通过）。
+  - **Phase A & P0（[`#5`](https://github.com/5quan/dsh-ctrl/issues/5)，已合入 `main` @ `865ccab`）**：建立 `ds-bot/src/host/ctrl/` 与 `ds-bot/test/ctrl/` 隔离区；实现 `ctrl/memory-bridge.js`、`ctrl/day-rollover.js` + `parts.js` 轻量 `dayRollover`、`ctrl/briefing.js`、`ctrl/tickets.js` 终态复盘反哺。
+  - **P1（[`#7`](https://github.com/5quan/dsh-ctrl/issues/7)、[`#9`](https://github.com/5quan/dsh-ctrl/issues/9)、[`#11`](https://github.com/5quan/dsh-ctrl/issues/11)，已全部合入 `main`）**：完成 `tickets.sqlite` v3（结构化 `mandate` + `assignments` / `effects` 持久队列 + 合法 `resume`）、`ctrl/ticket-queue.js`、`ctrl/artifacts.js`、`ctrl/worker-executor.js`（隔离临时会话 + `ticket_report` + 分层验收）、`ctrl/mandate-guard.js`（`tools/pre-execute` 硬拦截 + 步数熔断）及 `approvals.js` 隐藏审批接管。
+  - **在途 [`#12`](https://github.com/5quan/dsh-ctrl/issues/12) / [`PR #14`](https://github.com/5quan/dsh-ctrl/pull/14)**：Worker/Reviewer 记忆工具白名单沙箱、Ticket `done` 终态日报留痕、检索提示词分工与临时 Artifact 过期 GC。
 - **`5quan/dsh-Go`**：
   - 已有 [`PR #1`](https://github.com/5quan/dsh-Go/pull/1)（待核心后端闭环跑稳后再恢复联调；当前优先通过 `show_view` 交互卡片承接 UI）。
 
@@ -55,18 +56,12 @@
 
 ## 3. 下一步开发顺序（详见 [ROADMAP.md](ROADMAP.md)）
 
-1. **P0（Phase 2 · ✅ 已完成，待 `bot-dev` 实机体验）：记忆对接与模糊切日（`R-1.1` ~ `R-1.4`）**
-   - `ctrl/memory-bridge.js`：消费 `dshMemory` 服务与 `dsh-memory/day-rolled-over` 事件，支持实体/避坑召回与复盘投递；
-   - `ctrl/day-rollover.js` + `parts.js` 轻量 `dayRollover` 换段：收到日结事件且 `Chief` 空闲时无缝切段（跳过旧对话搬运与冗余摘要，带入 `## Active tickets` 并迁移定时任务）；
-   - `ctrl/briefing.js`：聚合 `dshMemory.getMorningBriefing()` 与 `tickets.sqlite` 今日到期/待审批工单统一推送晨报，确认后同步调 `confirmBufferItems()` 与 `markBriefingDelivered()` 防双推；
-   - `ctrl/tickets.js`：`ticket_update` 支持终态（`done` / `failed`）复盘通过 `memory-bridge` 反哺 `dsh-memory` 缓冲区；
-   - 在 `bot-dev`（`3085` 端口）做一轮双插件实机联调体验。
-2. **P1（Phase 3 · 当前优先）：一次性 `Worker` 闭环与 Mandate 硬拦截（`R-2.1` ~ `R-2.6`）**
-   - 拆分 `Ticket` 与 `Assignment` + 持久化 `Effects` 队列（支持宿主重启恢复）；
-   - 实现 `ctrl/ticket-queue.js`（单 Ticket 串行锁 + 全局并发槽 + 人类优先槽）、`ctrl/worker-executor.js`（临时隔离 Session `worker-<ticketId>`、干净装配含 `matchEntities`/`matchLessons`、结构化 `ticket_report`、分层验收）、`ctrl/artifacts.js`（大输出落盘）、`ctrl/mandate-guard.js`（`tools/pre-execute` 硬拦截 + 步数/费用熔断），并扩展 `approvals.js` 接管隐藏 Worker 审批请求。
-3. **P2（Phase 4）：主动唤醒与确定性事件路由（`R-3.1` ~ `R-3.2`）**
+1. **P0（Phase 2 · ✅ 已完成） & P1（Phase 3 · ✅ 核心已合入，`#12` 待合入）**：
+   - 合入在途 [`PR #14`](https://github.com/5quan/dsh-ctrl/pull/14)（[`#12`](https://github.com/5quan/dsh-ctrl/issues/12)），并在 `bot-dev`（`3085` 端口）完成一轮双插件实机联调体验；
+   - 配套补齐换 Part 卡片预热与 `memory_forget` 联动清理孤儿 `artifacts/`（[`#15`](https://github.com/5quan/dsh-ctrl/issues/15)）。
+2. **P2（Phase 4 · 当前优先 · [`#16`](https://github.com/5quan/dsh-ctrl/issues/16)）：主动唤醒与确定性事件路由（`R-3.1` ~ `R-3.2`）**
    - 实现 `ctrl/deadline-watcher.js` 与 `ctrl/event-router.js`：Deadline/停滞巡检（`tickets.listDue()`）、外部事件（IM/邮箱）确定性去重过滤与命中路由。
-4. **P3（Phase 5）：前端整合、精准瘦身与常驻部署（`R-4.1` ~ `R-4.3`）**
-   - `ds-bot/src/client/ctrl/` 替换记忆面板接 `dshMemory` + 增加极简“待我处理”面板 + 按 Ticket 归因统计消耗；
-   - **集中删减确认无用的 `ds-bot` 上游模块**（如原生 `memory*.js`、`learning.js` 等）；
-   - 家机常驻 + Cloudflare Tunnel + `dsh-Go` / IM 随时可用；按需评估多员工工作群。
+3. **P3（Phase 5）：前端整合、精准瘦身与常驻部署（`R-4.1` ~ `R-4.3`）**
+   - [`#17`](https://github.com/5quan/dsh-ctrl/issues/17)（`R-4.1`）：`ds-bot/src/client/ctrl/` 替换记忆面板接 `dshMemory` + 增加极简“待我处理”面板 + 按 Ticket 归因统计消耗；
+   - [`#18`](https://github.com/5quan/dsh-ctrl/issues/18)（`R-4.2`）：**集中删减确认无用的 `ds-bot` 上游模块**（如原生 `memory*.js`、`learning.js` 等）；
+   - [`#19`](https://github.com/5quan/dsh-ctrl/issues/19)（`R-4.3`）：家机常驻 + Cloudflare Tunnel + `dsh-Go` / IM 随时可用；按需评估 `local-agents/` 与多员工工作群。

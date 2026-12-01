@@ -47,7 +47,7 @@
 
 > **核心铁律**：**任务进度不进记忆**。“做到哪了、卡在谁、截止日期、授权范围”永远归 `dsh-ctrl` 的 `tickets.sqlite` 管；“人、事、偏好、历史决定、实体档案、踩过的坑”永远归 `dsh-memory` 管。
 
-### 2. `dsh-ctrl` 对接契约（规划 `ctrl/memory-bridge.js`）
+### 2. `dsh-ctrl` 对接契约（已落地 `ctrl/memory-bridge.js`）
 
 - 订阅 `dsh-memory/day-rolled-over`：驱动 `Chief` 在空闲时无缝执行轻量日结换段；
 - 消费 `dshMemory.getMorningBriefing()` / `confirmBufferItems()` / `markBriefingDelivered()`：将记忆待确认项与到期/待审 Ticket 合并成**单张交互晨报卡片**，并通知 `dsh-memory` 已投递避免当日双推；
@@ -73,7 +73,7 @@
 | 问题 | 设计拍板（融合 `dsh-superagent` 原则） |
 |---|---|
 | **第一原则：省人类注意力** | Worker 执行全程**静默**，不把中间过程刷进 `Chief` 对话流；只在 **完成（`done`）/ 失败（`failed`）/ 需要决策（`waiting_user`）/ 等待验收（`review`）/ 超时** 时打扰人；每次需拍板尽量以**单张结构化交互卡片（`show_view` / `ask_user`）**呈现，不把问题埋在长报告里。 |
-| **如何记录：`Ticket` vs `Assignment`** | 1. **`Ticket`（已于 `#3` 落地 `tickets.sqlite` v2）**：持久化业务工单（`goal`、`mandate`、`acceptance`、`status`、`waiting_on`、`wake_condition`、`deadline`、`artifacts`、`revision` 乐观锁）；<br>2. **`Assignment` + `Effects`（待落地）**：把长期工单与**单次派工（`pending → running → ended`）**拆开；派工、回调、通知遵循 **Stored Work（先落库，事务提交后再执行，带退避重试与重启恢复）**，解决进程重启丢队列与半截状态问题。 |
+| **如何记录：`Ticket` vs `Assignment`** | 1. **`Ticket`（`#3` 落地 v2，`#7` 升级 v3）**：持久化业务工单（`goal`、结构化 `mandate`、`acceptance`、`status`、`waiting_on`、`wake_condition`、`deadline`、`artifacts`、`revision` 乐观锁与合法 `resume` 路径）；<br>2. **`Assignment` + `Effects`（已于 `#7` 落地）**：把长期工单与**单次派工（`pending → running → ended / interrupted`）**拆开；派工、回调、通知遵循 **Stored Work（先落库，事务提交后再执行，带幂等键、退避重试与重启恢复）**，解决进程重启丢队列与半截状态问题。 |
 | **如何执行：隔离一次性 Worker** | 为单条 Ticket 配**串行队列（Actor 互斥 + `revision` 校验）**与全局**并发槽**（额外预留 1 个**人类优先槽**防止后台任务堵死人机对话）；每次通过 `ctx.sessionController.create` 拉起隔离临时 Session（`worker-<ticketId>`，**不写入 `state.bots` 污染侧栏名册**，并带子会话标识使 `dsh-memory` 的 `subagentPolicy: 'user-only'` 自动过滤其工具噪声），干净装配 `Ticket + Mandate + Acceptance + 命中的实体/避坑卡片 + artifact 句柄`，执行完毕由结构化 `ticket_report` 工具写回结果后销毁（**严禁从自由文本推断 `waiting_user`**）。 |
 | **如何防越权与防卡死** | 1. **`tools/pre-execute` Mandate 硬拦截（`ctrl/mandate-guard.js`）**：按结构化授权边界拦截高风险/越权工具调用，触发时强制转 `waiting_user`；<br>2. **隐藏 Worker 审批接管**：扩展 `approvals.js` 拦截 `worker-<ticketId>` 的 `approval/request` 并转发到 `Chief` / 手机通知，避免隐藏 Session 弹框无人可见而永久挂死；<br>3. **步数与费用熔断**：单次 Assignment 设步数/Token 上限，并按 Ticket 归因统计用量。 |
 | **如何验收** | **分层验收**：① 机器可判定（测试/命令/文件存在）→ 自动校验；② 主观质量 → 独立干净评审；③ 业务/高风险拍板 → `waiting_user` / `review` 卡片交人确认。 |
@@ -130,8 +130,8 @@ flowchart TB
 |---|---|---|---|
 | **Phase 0** | 本地基线 | Windows 本地开发与单测环境（`dsh@0.2.2-rc.5` + `bot-dev` `link:` 挂载） | ✅ 已完成 |
 | **Phase 1** | 任务底座 & 隔离整理（[`#3`](https://github.com/5quan/dsh-ctrl/issues/3)） | `tickets.sqlite` v2 状态机 + 4 个工单工具 + 换段摘要注入；`ctrl/` 目录隔离与文档/`deploy/` 校准 | ✅ 已完成 |
-| **外部平级** | **`dsh-memory`（M1–M5）** | 原文归档、空闲切日不可变日报、缓冲区、OpenViking L0/L1/L2、实体卡、冷启动、晨报、自动纠偏、M4 Dream 整理与回滚、M5 避坑经验 `lessons/`（`matchLessons`）及公开 Cordis 服务契约 | ✅ 已在 `5quan/dsh-memory` 完成 |
+| **外部平级** | **`dsh-memory`（M1–M5.5 & `#13`）** | 原文归档、空闲切日不可变日报、缓冲区、OpenViking L0/L1/L2、实体卡、冷启动、晨报、自动纠偏、M4 Dream 整理与回滚、M5 避坑经验 `lessons/`（`matchLessons`）、`.volatile()` 实时设置、`#13` `subagent` 默认隔离/只读边界/卡片正文检索及公开 Cordis 服务契约 | ✅ 已在 `5quan/dsh-memory` 完成 |
 | **Phase 2（P0）** | **记忆对接与模糊切日** | `ctrl/memory-bridge.js`（事件订阅/实体与避坑召回/终态复盘投递）+ `ctrl/day-rollover.js`（`parts.js` 轻量 `dayRollover` 换段）+ `ctrl/briefing.js`（统一晨报去重卡片） | ✅ 已完成 |
-| **Phase 3（当前优先）** | **一次性 Worker 闭环（P1 核心）** | `assignments` + `effects` 持久表、`ctrl/ticket-queue.js`（串行队列+并发槽）、`ctrl/worker-executor.js`（隔离临时 Session + 结构化 `ticket_report` + 分层验收）、`ctrl/artifacts.js`（大输出落盘）、`ctrl/mandate-guard.js`（硬拦截）与 `approvals.js` 隐藏审批接管 | ⏳ 下一期优先启动 |
-| **Phase 4** | **主动唤醒与事件路由（P2）** | `ctrl/event-router.js`（确定性去重与规则路由）、`tickets.listDue()` Deadline/卡死巡检、接通邮箱/IM 作为触发源 | ⏳ 规划中 |
+| **Phase 3（P1）** | **一次性 Worker 闭环（P1 核心）** | `assignments` + `effects` 持久表、`ctrl/ticket-queue.js`（串行队列+并发槽）、`ctrl/worker-executor.js`（隔离临时 Session + 结构化 `ticket_report` + 分层验收）、`ctrl/artifacts.js`（大输出落盘）、`ctrl/mandate-guard.js`（硬拦截）与 `approvals.js` 隐藏审批接管；配套加固 `#12`（工具白名单沙箱/终态留痕/GC）见在途 `PR #14` | ✅ 核心已完成（`#7`/`#9`/`#11` 已合入；`#12` 在途） |
+| **Phase 4（当前优先）** | **主动唤醒与事件路由（P2）** | `ctrl/event-router.js`（确定性去重与规则路由）、`tickets.listDue()` Deadline/卡死巡检、接通邮箱/IM 作为触发源 | ⏳ 当前优先 |
 | **Phase 5** | **前端整合、大瘦身与常驻部署（P3）** | `client/ctrl/` 改造记忆面板接 `dshMemory` + 极简“待我处理”面板、按 Ticket 归因统计用量、**集中删减确认不用的 `ds-bot` 上游代码**、家机常驻 + Cloudflare Tunnel + `dsh-Go`/IM 接入；按需评估多员工工作群 | ⏳ 远期 |

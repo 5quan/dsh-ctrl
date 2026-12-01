@@ -27,7 +27,14 @@ dsh-ctrl/
 │       └── host/
 │           ├── ctrl/                # dsh-ctrl 自研后端模块（与上游代码严格隔离）
 │           │   ├── index.js         # ctrl 模块统一注册入口
-│           │   └── tickets.js       # Ticket + Mandate SQLite 状态机与 4 个工具
+│           │   ├── tickets.js       # Ticket/Assignment/Effects v3 状态机与工单工具
+│           │   ├── ticket-queue.js  # 单 Ticket 串行队列 + 并发槽 + 人类优先槽
+│           │   ├── worker-executor.js # 一次性隔离 Worker 执行、ticket_report 与分层验收
+│           │   ├── mandate-guard.js # tools/pre-execute Mandate 硬拦截与步数熔断
+│           │   ├── artifacts.js     # 大输出 artifact:// 落盘与过期 GC
+│           │   ├── memory-bridge.js # dshMemory 服务单向消费与终态复盘/留痕
+│           │   ├── day-rollover.js  # 监听 dsh-memory/day-rolled-over 驱动轻量换段
+│           │   └── briefing.js      # 聚合晨报 + 待处理工单的统一晨报卡片
 │           └── ...                  # 上游 ds-bot 宿主机模块（Web/IM/浏览器/Part 引擎等）
 │   └── test/
 │       └── ctrl/                    # dsh-ctrl 专属单元测试
@@ -42,17 +49,16 @@ dsh-ctrl/
     ├── ROADMAP.md                   # 后续需求路线图与 P0~P3 实施清单
     ├── SPEC.md                      # 开发流程规范（Issue → 认领 → 开发）与技术约束
     ├── HANDOFF.md                   # 当前进度、本地环境现场与交接文档
-    ├── KNOWN_ISSUES.md              # 已知问题与排查记录
-    └── IDEAS.md                     # 未来演进灵感备忘
+    └── KNOWN_ISSUES.md              # 已知问题与排查记录
 ```
 
 ## 快速入口
 
 - **项目总说明书与目标架构**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **后续需求清单（P0–P3）**：[docs/ROADMAP.md](docs/ROADMAP.md)
+- **上下文生命周期与检索回忆复盘**：[`../dsh-memory/docs/CONTEXT_LIFECYCLE.md`](../dsh-memory/docs/CONTEXT_LIFECYCLE.md)
 - 开发流程与技术 Spec：[docs/SPEC.md](docs/SPEC.md)
 - 交接与环境现场：[docs/HANDOFF.md](docs/HANDOFF.md)
 - 本地联调与部署说明：[deploy/README.md](deploy/README.md)
 - 已知问题记录：[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)
-- 未来演进灵感备忘：[docs/IDEAS.md](docs/IDEAS.md)
 - 当前核心 Epic：[`5quan/dsh-ctrl#2`](https://github.com/5quan/dsh-ctrl/issues/2)

@@ -27,7 +27,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   },
   queueMicrotask,
 })
-const { ChatRows, ThinkingRow, syncGroupChains } = module.exports
+const { AssistantCell, ChatRows, ThinkingRow, syncGroupChains } = module.exports
 
 const roster = { byId: { b: { id: 'b', name: 'Writer' } }, roomsById: {} }
 const MINUTE = 60_000
@@ -129,4 +129,28 @@ test('consecutive group messages from the same Bot chain together, and cards or 
   assert.equal(m3.dataset.chainPrev, undefined)
   assert.equal(m3.dataset.chainNext, undefined)
   assert.equal(m4.dataset.chainPrev, undefined)
+})
+
+test('AssistantCell hides settled synthetic handoff acknowledgement even before exchangeTurns arrives', () => {
+  const rendered = AssistantCell({
+    node: {
+      key: 'ack-1',
+      location: { kind: 'step', turn: { turn: 1, status: 'closed' } },
+      data: {
+        turn: 1,
+        step: 1,
+        seq: 16,
+        status: 'done',
+        time: 1_700_000_000_000,
+        blocks: [{ kind: 'text', text: 'Noted. I have my handoff note and carry on from here.' }],
+      },
+    },
+    sessionId: 'b',
+    useRoster: select => select({ ...roster, exchangeTurns: {} }),
+    useUi: () => null,
+    useTurnSteps: () => [],
+    useTurnContext: () => [],
+    actions: { noteLive() {} },
+  })
+  assert.equal(rendered?.type?.name, 'CellEmpty')
 })

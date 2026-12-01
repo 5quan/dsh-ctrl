@@ -110,7 +110,7 @@ test('day-rolled-over triggers lightweight dayRollover Part switch when Chief is
   }
 
   assert.equal(h.rt.state.bots.m1.sessionId, 'm1-p2')
-  assert.deepEqual(h.counts(), { llmCalls: 0, historyReads: 0, createCalls: 1 })
+  assert.deepEqual(h.counts(), { llmCalls: 0, historyReads: 1, createCalls: 1 })
   assert.deepEqual(h.movedSchedules, [['m1', 'm1-p2']])
   assert.deepEqual(h.archived, ['m1'])
   assert.equal(h.rt.state.bots.m1.segments[0].fallback, 'day-rollover')
@@ -154,7 +154,72 @@ test('day-rolled-over defers while Chief is busy and triggers automatically once
   assert.equal(h.rt.state.bots.m1.sessionId, 'm1-p2')
   assert.equal(h.rt.dayRollover.pendingFor('m1'), undefined)
   assert.equal(h.counts().llmCalls, 0)
-  assert.equal(h.counts().historyReads, 0)
+  assert.equal(h.counts().historyReads, 1)
   const handoffText = h.followed[0].content.map(part => part.text ?? '').join('\n')
   assert.match(handoffText, /daily memory rollover \(2026-11-24\)/)
+})
+
+test('day-rollover carries compact recent tail including unanswered user message and pre-marks Turn 1 hidden', async (t) => {
+  const h = setupRolloverHarness(t, 'idle')
+  const events = [
+    { type: 'user/message', seq: 20, time: 2_000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '能吗，你的计划是什么' }] } },
+    { type: 'assistant/message', seq: 15, time: 1_500, data: { message: { content: [{ type: 'text', text: '收到，说说看。' }] } } },
+    { type: 'user/message', seq: 10, time: 1_000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '昨晚我想做一个定时任务' }] } },
+  ]
+  h.rt.eventsBackwards = async function* () {
+    yield* events
+  }
+
+  h.ctx.emit(DAY_ROLLED_OVER_EVENT, {
+    date: '2026-11-25',
+    scope: 'default',
+    summary: { text: '决定：按日切日。' },
+  })
+
+  for (let i = 0; i < 100 && (h.rt.state.bots.m1.sessionId !== 'm1-p2' || h.followed.length === 0); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+
+  assert.equal(h.rt.state.bots.m1.sessionId, 'm1-p2')
+  assert.equal(h.counts().llmCalls, 0)
+  assert.deepEqual(h.rt.state.exchangeTurns['m1-p2'], [1])
+
+  const handoffText = h.followed[0].content.map(part => part.text ?? '').join('\n')
+  assert.doesNotMatch(handoffText, /## Messages to you in part/)
+  assert.match(handoffText, /## Latest messages \(oldest first\)/)
+  assert.match(handoffText, /昨晚我想做一个定时任务/)
+  assert.match(handoffText, /收到，说说看。/)
+  assert.match(handoffText, /能吗，你的计划是什么/)
+  assert.match(handoffText, /did not receive a completed reply/)
+  assert.doesNotMatch(handoffText, /Every message above has had its answer\./)
+})
+
+test('day-rollover caps recent tail to dayRolloverRecentLines without scanning earlier messages', async (t) => {
+  const h = setupRolloverHarness(t, 'idle')
+  const events = []
+  for (let i = 7; i >= 1; i -= 1) {
+    events.push({ type: 'assistant/message', seq: i * 2, time: i * 2_000, data: { message: { content: [{ type: 'text', text: `reply-${i}` }] } } })
+    events.push({ type: 'user/message', seq: i * 2 - 1, time: i * 2_000 - 1_000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: `ask-${i}` }] } })
+  }
+  h.rt.eventsBackwards = async function* () {
+    yield* events
+  }
+
+  h.ctx.emit(DAY_ROLLED_OVER_EVENT, {
+    date: '2026-11-26',
+    scope: 'default',
+  })
+
+  for (let i = 0; i < 100 && (h.rt.state.bots.m1.sessionId !== 'm1-p2' || h.followed.length === 0); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+
+  const handoffText = h.followed[0].content.map(part => part.text ?? '').join('\n')
+  assert.doesNotMatch(handoffText, /## Messages to you in part/)
+  assert.match(handoffText, /ask-7/)
+  assert.match(handoffText, /reply-7/)
+  assert.match(handoffText, /reply-3/)
+  assert.doesNotMatch(handoffText, /ask-2/)
+  assert.doesNotMatch(handoffText, /reply-1/)
+  assert.match(handoffText, /Every message above has had its answer\./)
 })

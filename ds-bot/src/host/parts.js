@@ -174,6 +174,8 @@ export function install(rt) {
   const RECENT_LINE_MAX = 4_000
   const LIST_TOKENS = config.handoffListTokens ?? 4_096
   const LIST_LINE_MAX = 400
+  const DAY_ROLLOVER_RECENT_TOKENS = config.dayRolloverRecentTokens ?? 2_048
+  const DAY_ROLLOVER_RECENT_LINES = config.dayRolloverRecentLines ?? 10
   const HANDOFF_READ_MS = 60_000
   const NOTE_MAX_TOKENS = 8_192
   // A note cut off at the output limit is asked again with more room, up to what
@@ -395,7 +397,7 @@ export function install(rt) {
   // messages word for word, and before them, in the Bot's own chat, every message to
   // the Bot (from the user or another Bot) as an anchored list. A group turn message
   // holds the whole round, so a group part carries only its latest messages.
-  async function handoffLines(sessionId, { budget, group, number }) {
+  async function handoffLines(sessionId, { budget, group, number, maxRecentLines = Infinity, includeEarlier = true }) {
     const recent = []
     const earlier = []
     let used = 0
@@ -403,20 +405,22 @@ export function install(rt) {
     let listed = 0
     let unlisted = 0
     let complete = true
+    let newestWho
     const stamp = line => (group ? `[${clock(line.time)}]` : `[part ${number} #${line.seq} · ${clock(line.time)}]`)
     try {
       for await (const line of partLines(sessionId, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: Infinity })) {
+        if (newestWho === undefined) newestWho = line.who
         if (!full) {
           const text = clip(line.text, RECENT_LINE_MAX, group ? 'the full text is in the saved record' : `read_own_chat around "part ${number} #${line.seq}" shows all of it`)
           const cost = estimateTokens(text)
-          if (recent.length === 0 || used + cost <= budget) {
+          if (recent.length < maxRecentLines && (recent.length === 0 || used + cost <= budget)) {
             recent.push(`${stamp(line)} ${text}`)
             used += cost
             continue
           }
           full = true
         }
-        if (group) break
+        if (group || !includeEarlier) break
         if (line.who === 'you') continue
         const text = clip(line.text, LIST_LINE_MAX, `read_own_chat around "part ${number} #${line.seq}" shows all of it`)
         const cost = estimateTokens(text)
@@ -434,7 +438,7 @@ export function install(rt) {
       rt.warn('ds-bot: reading %s for its handoff stopped early: %s', sessionId, error)
     }
     // `whole`: every message of the part is in `recent`.
-    return { recent: recent.reverse(), earlier: earlier.reverse(), unlisted, complete, whole: complete && !full }
+    return { recent: recent.reverse(), earlier: earlier.reverse(), unlisted, complete, whole: complete && !full, unanswered: newestWho === 'user' }
   }
 
   // The note's sections, in order. A note without all of them is not used.
@@ -807,7 +811,9 @@ export function install(rt) {
       '## Latest messages (oldest first)',
       recent.length > 0 ? recent.join('\n') : '(none)',
       '',
-      !resume ? 'Every message above has had its answer. Nothing needs an answer now; wait for the next message.'
+      !resume ? (lines.unanswered === true
+        ? 'The latest user message above did not receive a completed reply (it was interrupted or failed before the conversation moved on). Do not answer on your own right now; wait for the next message, and treat that unanswered message as immediate context when the user writes.'
+        : 'Every message above has had its answer. Nothing needs an answer now; wait for the next message.')
         : bare ? `Your last turn could not finish because the model request kept failing, also in a fresh conversation with the latest messages carried over, so they are left out this time. First tell ${room ? 'the group' : 'the user'} in one short sentence that the last message could not be sent, and ask for it again.`
         : failed !== undefined ? room
           ? 'Your last turn could not finish because the model request kept failing. Go on with it now from the messages above, and first tell the group in one short sentence that the last message could not be sent as it was and you moved on to a fresh conversation, and write your reply to the group.'
@@ -1129,7 +1135,11 @@ export function install(rt) {
     const parts = bot === undefined ? partsOf(undefined, room.id) : partsOf(bot.id, room?.id)
     const number = parts.length
     const budget = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
-    const readLines = () => (job.bare || job.dayRollover !== undefined ? { recent: [], earlier: [], unlisted: 0, complete: true } : handoffLines(agent.id, { budget, group: room !== undefined, number }))
+    const readLines = () => (job.bare
+      ? { recent: [], earlier: [], unlisted: 0, complete: true, unanswered: false }
+      : job.dayRollover !== undefined
+        ? handoffLines(agent.id, { budget: Math.min(DAY_ROLLOVER_RECENT_TOKENS, budget), group: room !== undefined, number, maxRecentLines: DAY_ROLLOVER_RECENT_LINES, includeEarlier: false })
+        : handoffLines(agent.id, { budget, group: room !== undefined, number }))
     let carried = job.folder ? await readLines() : undefined
     // A short part with no tool work goes over word for word, so it needs no note.
     const whole = carried?.whole === true && !session.deriveMessages().some(message => message.role === 'tool')
@@ -1206,6 +1216,10 @@ export function install(rt) {
         const pending = state.views[agent.id]
         state.views[freshId] = pending.callId && !pending.callSessionId ? { ...pending, callSessionId: agent.id } : pending
         delete state.views[agent.id]
+      }
+      if (!(job.resume || job.overflow)) {
+        const turns = (state.exchangeTurns ??= {})[freshId] ??= []
+        if (!turns.includes(1)) turns.push(1)
       }
     }
     await rt.save()
@@ -1570,7 +1584,7 @@ export function install(rt) {
         // One entry per text block: the chat shows each block in a bubble of its own.
         const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
         for (const block of content) {
-          if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '') stamp(event, { kind: 'bot', text: block.text, time: event.time })
+          if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '' && block.text.trim() !== HANDOFF_ACK) stamp(event, { kind: 'bot', text: block.text, time: event.time })
         }
         continue
       }
