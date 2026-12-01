@@ -276,3 +276,45 @@ test('install attaches rt.ticketQueue lazily without creating tickets.sqlite upf
   assert.ok(rt.ticketQueue)
   assert.equal(existsSync(join(home, 'tickets.sqlite')), false, 'startup does not create empty tickets.sqlite')
 })
+
+test('registerEffectHandler invokes onDead when effect exhausts retries and becomes dead', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-queue-dead-'))
+  const store = createTicketStore(join(dir, 'tickets.sqlite'))
+  const warnings = []
+  const queue = createTicketQueue({
+    openStore: () => store,
+    clock: { now: () => 10_000 },
+    warn: (...args) => warnings.push(args),
+  })
+  t.after(() => {
+    queue.stop()
+    store.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const ticket = makeTicket(store, 'Dead Letter Test')
+  const deadCallbacks = []
+  queue.registerEffectHandler('dispatch_assignment', async () => {
+    throw new Error('sync rename crash')
+  }, {
+    onDead: async (deadEffect, error) => {
+      deadCallbacks.push({ deadEffect, errorMessage: error?.message })
+    },
+  })
+
+  const { effect } = queue.submitAssignment({
+    ticketId: ticket.id,
+    idempotencyKey: 'dead-1',
+    maxAttempts: 1,
+  })
+  await queue.drain()
+
+  const stored = store.getEffect(effect.id)
+  assert.equal(stored.status, 'dead')
+  assert.equal(stored.attempts, 1)
+  assert.equal(deadCallbacks.length, 1)
+  assert.equal(deadCallbacks[0].deadEffect.id, effect.id)
+  assert.equal(deadCallbacks[0].deadEffect.status, 'dead')
+  assert.equal(deadCallbacks[0].errorMessage, 'sync rename crash')
+  assert.ok(warnings.length >= 1)
+})
