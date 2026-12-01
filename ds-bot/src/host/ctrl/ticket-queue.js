@@ -118,22 +118,25 @@ export function createTicketQueue({
     })
   }
 
-  function registerEffectHandler(kind, handler) {
+  function registerEffectHandler(kind, handler, { onDead } = {}) {
     if (typeof kind !== 'string' || kind.trim() === '') throw new Error('Effect handler kind must not be empty.')
     if (typeof handler !== 'function') throw new Error(`Effect handler for "${kind}" must be a function.`)
-    handlers.set(kind.trim(), handler)
+    if (onDead !== undefined && typeof onDead !== 'function') {
+      throw new Error(`Dead-letter handler for "${kind}" must be a function.`)
+    }
+    handlers.set(kind.trim(), { handler, onDead })
     if (!stopped && hasStore()) {
       void pumpEffects().catch(error => warn('ds-bot: pumping effects after handler registration failed: %s', error?.message ?? error))
     }
   }
 
   async function runClaimedEffect(effect) {
-    const handler = handlers.get(effect.kind)
-    if (handler === undefined) {
+    const entry = handlers.get(effect.kind)
+    if (entry === undefined) {
       openStore().failEffect(effect.id, `No handler registered for effect kind "${effect.kind}".`, { now: clock.now() })
       return false
     }
-    const exec = async () => handler(effect, { openStore, clock })
+    const exec = async () => entry.handler(effect, { openStore, clock })
     try {
       if (effect.ticketId) {
         const priority = effect.payload?.priority === 'human' ? 'human' : 'normal'
@@ -144,10 +147,22 @@ export function createTicketQueue({
       openStore().completeEffect(effect.id, { now: clock.now() })
       return true
     } catch (error) {
+      let failed
       try {
-        openStore().failEffect(effect.id, error?.message ?? String(error), { now: clock.now() })
+        failed = openStore().failEffect(effect.id, error?.message ?? String(error), { now: clock.now() })
       } catch (failErr) {
         warn('ds-bot: failing effect %s failed: %s', effect.id, failErr?.message ?? failErr)
+        return false
+      }
+      if (failed?.status === 'dead') {
+        warn('ds-bot: effect %s (%s) moved to dead after %d attempt(s): %s', failed.id, failed.kind, failed.attempts, failed.lastError)
+        if (typeof entry.onDead === 'function') {
+          try {
+            await entry.onDead(failed, error, { openStore, clock })
+          } catch (deadErr) {
+            warn('ds-bot: onDead handler for effect %s failed: %s', failed.id, deadErr?.message ?? deadErr)
+          }
+        }
       }
       return false
     }

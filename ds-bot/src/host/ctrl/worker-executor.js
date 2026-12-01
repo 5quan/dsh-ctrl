@@ -458,7 +458,12 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       const dir = candidate.trim()
       const usable = rt.isFolder ? await rt.isFolder(dir) : existsSync(dir)
       if (usable) {
-        const known = await ctx.workspaceRegistry?.resolveByPath?.(dir).catch(() => undefined)
+        let known
+        try {
+          known = await ctx.workspaceRegistry?.resolveByPath?.(dir)
+        } catch {
+          known = undefined
+        }
         return {
           dir,
           place: known !== undefined ? { workspaceId: known.id } : { cwd: dir },
@@ -496,29 +501,42 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
   async function resolveModelSelection(requestedModel, ownerBot) {
     let ref = typeof requestedModel === 'string' && requestedModel.trim() !== '' ? requestedModel.trim() : undefined
     if (ref === undefined && ownerBot !== undefined) {
-      ref = (await rt.desiredModel?.(ownerBot).catch(() => undefined)) ?? ownerBot.model ?? ownerBot.appliedModel
+      try {
+        ref = await rt.desiredModel?.(ownerBot)
+      } catch {
+        ref = undefined
+      }
+      ref = ref ?? ownerBot.model ?? ownerBot.appliedModel
     }
     if (typeof ref !== 'string' || ref === '') return undefined
     const route = splitRef(ref)
     if (!route) return undefined
-    const effort = ownerBot ? await rt.desiredEffort?.(ownerBot, ref).catch(() => undefined) : undefined
+    let effort
+    if (ownerBot) {
+      try {
+        effort = await rt.desiredEffort?.(ownerBot, ref)
+      } catch {
+        effort = undefined
+      }
+    }
     return { ...route, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
   }
 
-  function applyWorkerModel(workerAgent, sessionId, route) {
-    if (!route) return Promise.resolve()
+  async function applyWorkerModel(workerAgent, sessionId, route) {
+    if (!route) return
     if (typeof workerAgent.model?.select === 'function') {
       try {
         workerAgent.model.select(route)
-        return Promise.resolve()
+        return
       } catch {}
     }
     if (typeof rt.selectSessionModel === 'function') {
-      return rt.selectSessionModel(sessionId, route).catch(error => {
+      try {
+        await rt.selectSessionModel(sessionId, route)
+      } catch (error) {
         rt.warn?.('ds-bot: worker model for %s not applied: %s', sessionId, error?.message ?? error)
-      })
+      }
     }
-    return Promise.resolve()
   }
 
   function buildReportTool() {
@@ -799,10 +817,14 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       const route = await resolveModelSelection(requestedModel, ownerBot)
       await applyWorkerModel(workerAgent, actualSessionId, route)
       if (ownerBot && typeof rt.applyPermission === 'function') {
-        await rt.applyPermission(ownerBot, actualSessionId).catch(() => {})
+        try {
+          await rt.applyPermission(ownerBot, actualSessionId)
+        } catch {}
       }
       if (typeof ctx.sessionTitle?.rename === 'function') {
-        await ctx.sessionTitle.rename(workerAgent.session, title).catch(() => {})
+        try {
+          await ctx.sessionTitle.rename(workerAgent.session, title)
+        } catch {}
       }
 
       scopeWorkerAgentTools(workerAgent, workerState)
@@ -1432,6 +1454,49 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     )
   }
 
+  async function handleDeadEffect(deadEffect) {
+    if (!deadEffect?.ticketId) return
+    if (typeof rt.hasTicketStore === 'function' && !rt.hasTicketStore()) return
+    const store = rt.openTicketStore()
+    const now = Date.now()
+    const attempts = Number.isInteger(deadEffect.attempts) ? deadEffect.attempts : 1
+    const errText = typeof deadEffect.lastError === 'string' && deadEffect.lastError.trim() !== ''
+      ? deadEffect.lastError.trim()
+      : 'unknown error'
+    const reason = `Worker dispatch failed after ${attempts} attempt(s): ${errText}`
+
+    const assignment = deadEffect.assignmentId ? store.getAssignment(deadEffect.assignmentId) : undefined
+    if (assignment && (assignment.status === 'pending' || assignment.status === 'running')) {
+      store.completeAssignment(assignment.id, {
+        reportStatus: 'dispatch_failed',
+        reportSummary: reason.slice(0, SUMMARY_MAX),
+        error: errText.slice(0, SHORT_TEXT_MAX),
+        now,
+      })
+    }
+
+    const ticket = store.get(deadEffect.ticketId)
+    if (!ticket || TERMINAL_TICKET_STATUSES.has(ticket.status)) return
+
+    const blockedTicket = store.update(ticket.id, {
+      status: 'blocked',
+      blockers: reason.slice(0, SHORT_TEXT_MAX),
+      nextStep: 'Inspect dispatch error and re-dispatch ticket when resolved',
+    })
+    await notifyChief(
+      blockedTicket,
+      [
+        `Ticket ${blockedTicket.id} (${blockedTicket.title}) failed to dispatch and is now **blocked**.`,
+        `Reason: ${reason}`,
+      ].join('\n\n'),
+      {
+        ...(deadEffect.assignmentId ? { assignmentId: deadEffect.assignmentId } : {}),
+        effectId: deadEffect.id,
+        status: 'blocked',
+      },
+    )
+  }
+
   function trackWorkerSessionEvent(session, event) {
     const sessionId = session?.id
     if (typeof sessionId !== 'string' || sessionId === '') return
@@ -1462,6 +1527,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     trackWorkerSessionEvent,
     handleDispatchAssignment,
     handleRecoverAssignment,
+    handleDeadEffect,
     notifyChief,
     runMachineChecks,
     activeWorkerCount: () => activeWorkers.size,
@@ -1483,8 +1549,12 @@ export function install(rt) {
     executor.trackWorkerSessionEvent(session, event)
   })
 
-  rt.ticketQueue?.registerEffectHandler('dispatch_assignment', executor.handleDispatchAssignment)
-  rt.ticketQueue?.registerEffectHandler('recover_assignment', executor.handleRecoverAssignment)
+  rt.ticketQueue?.registerEffectHandler('dispatch_assignment', executor.handleDispatchAssignment, {
+    onDead: executor.handleDeadEffect,
+  })
+  rt.ticketQueue?.registerEffectHandler('recover_assignment', executor.handleRecoverAssignment, {
+    onDead: executor.handleDeadEffect,
+  })
 
   rt.teamTools.push(defineTool({
     name: 'ticket_dispatch',

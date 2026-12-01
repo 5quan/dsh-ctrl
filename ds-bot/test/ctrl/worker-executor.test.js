@@ -879,3 +879,87 @@ test('scopeWorkerAgentTools dynamically restricts memory_* tools by role without
   for (const listener of h.ctx.listeners.get('tools/change') ?? []) listener()
   assert.equal(h.restrictedToolsBySession.get(workerSid).length, countBefore)
 })
+
+test('runIsolatedSession handles synchronous and throwing sessionTitle.rename without failing dispatch', async (t) => {
+  const h = setupHarness(t, {
+    workerHandler: async ({ callTool }) => {
+      await callTool('ticket_report', { status: 'review', summary: 'Completed with sync rename' })
+    },
+  })
+
+  const syncedTitles = []
+  h.ctx.sessionTitle = {
+    rename: (session, title) => {
+      syncedTitles.push({ id: session.id, title })
+      return undefined
+    },
+  }
+
+  await h.runTool('ticket_create', {
+    title: 'Sync Rename Test',
+    goal: 'Handle synchronous DSH sessionTitle.rename',
+    acceptance: 'cmd: node -e "process.exit(0)"',
+  }, 'm1')
+  const t1 = h.rt.openTicketStore().list()[0]
+  await h.runTool('ticket_dispatch', { id: t1.id }, 'm1')
+  await h.rt.ticketQueue.drain()
+
+  assert.equal(h.rt.openTicketStore().get(t1.id).status, 'done')
+  assert.equal(syncedTitles.length, 1)
+
+  // Throwing synchronous rename must also be swallowed cleanly.
+  h.ctx.sessionTitle = {
+    rename: () => {
+      throw new Error('sync rename boom')
+    },
+  }
+  await h.runTool('ticket_create', {
+    title: 'Throwing Rename Test',
+    goal: 'Handle throwing DSH sessionTitle.rename',
+    acceptance: 'cmd: node -e "process.exit(0)"',
+  }, 'm1')
+  const t2 = h.rt.openTicketStore().list().find(item => item.title === 'Throwing Rename Test')
+  await h.runTool('ticket_dispatch', { id: t2.id }, 'm1')
+  await h.rt.ticketQueue.drain()
+
+  assert.equal(h.rt.openTicketStore().get(t2.id).status, 'done')
+})
+
+test('dead dispatch_assignment effect marks assignment dispatch_failed, blocks ticket, and wakes Chief', async (t) => {
+  const h = setupHarness(t, {
+    workerHandler: async () => {},
+  })
+  h.ctx.sessionController.create = async () => {
+    throw new Error('sessionController down')
+  }
+
+  await h.runTool('ticket_create', {
+    title: 'Dead Dispatch Notify',
+    goal: 'Notify Chief when dispatch exhausts retries',
+  }, 'm1')
+  const ticket = h.rt.openTicketStore().list()[0]
+
+  const { assignment, effect } = h.rt.ticketQueue.submitAssignment({
+    ticketId: ticket.id,
+    triggerKind: 'manual',
+    triggerRef: 'm1',
+    prompt: 'Try run',
+    idempotencyKey: 'dead-dispatch-1',
+    maxAttempts: 1,
+  })
+  await h.rt.ticketQueue.drain()
+
+  const storedEffect = h.rt.openTicketStore().getEffect(effect.id)
+  assert.equal(storedEffect.status, 'dead')
+  const storedAssignment = h.rt.openTicketStore().getAssignment(assignment.id)
+  assert.equal(storedAssignment.status, 'ended')
+  assert.equal(storedAssignment.reportStatus, 'dispatch_failed')
+  assert.match(storedAssignment.reportSummary, /sessionController down/)
+
+  const blockedTicket = h.rt.openTicketStore().get(ticket.id)
+  assert.equal(blockedTicket.status, 'blocked')
+  assert.match(blockedTicket.blockers, /sessionController down/)
+  assert.equal(h.chiefDeliveries.length, 1)
+  assert.match(h.chiefDeliveries[0].text, /\*\*blocked\*\*/)
+  assert.match(h.chiefDeliveries[0].text, /sessionController down/)
+})
