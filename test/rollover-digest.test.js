@@ -222,3 +222,39 @@ test('digest chunks long transcripts (map-reduce), strips fabricated anchors, cl
   const rebuilt = await digestApi.generateDailyDigest('2026-11-21', { force: true })
   assert.equal(rebuilt.skipped, false)
 })
+
+test('generateDailyDigest skips a date that only contains synthetic handoff ack assistant rows', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-memory-digest-ack-'))
+  const clock = { now: () => Date.parse('2026-11-26T10:00:00+08:00') }
+  const config = normalizeConfig({ home: dir, timeZone: 'Asia/Shanghai' })
+  const store = createMemoryStore(join(dir, 'archive.sqlite'))
+  t.after(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  store.insertMessage({
+    sessionId: 'main-p3',
+    logicalDate: '2026-11-25',
+    seq: 17,
+    role: 'assistant',
+    text: 'Noted. I have my handoff note and carry on from here.',
+    timestamp: Date.parse('2026-11-25T13:15:58+08:00'),
+    anchor: 'chat://2026-11-25#main-p3#17',
+  })
+
+  let llmCalls = 0
+  const ctx = mockLlmCtx(async () => {
+    llmCalls += 1
+    return '# should not run'
+  })
+  const bufferApi = createBufferApi({ home: dir, clock })
+  const digestApi = createDigestApi({ ctx, config, store, bufferApi, profileApi, journalApi, clock })
+
+  const res = await digestApi.generateDailyDigest('2026-11-25')
+  assert.equal(res.ok, true)
+  assert.equal(res.skipped, true)
+  assert.equal(res.reason, 'NO_MESSAGES')
+  assert.equal(llmCalls, 0)
+  assert.equal(journalApi.readJournal(dir, '2026-11-25'), '')
+})

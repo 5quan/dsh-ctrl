@@ -424,3 +424,43 @@ test('subagent sessions skip frozen snapshot and delta injection by default whil
   assert.equal(briefingApi.shouldDeliverToday(), true)
   assert.equal(onboardingApi.shouldPromptForSession('main-1'), true)
 })
+
+test('ingest ignores synthetic handoff acknowledgement and does not advance rollover idle clock', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-memory-ack-ingest-'))
+  let nowMs = Date.parse('2026-11-25T10:00:00+08:00')
+  const clock = { now: () => nowMs }
+  const config = normalizeConfig({ home: dir, timeZone: 'Asia/Shanghai' })
+  const store = createMemoryStore(join(dir, 'archive.sqlite'))
+  t.after(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const initialActivityAt = nowMs
+  let touchedAt = initialActivityAt
+  const rolloverApi = {
+    touchActivity(ts) {
+      if (ts > touchedAt) touchedAt = ts
+    },
+  }
+  const ingestApi = createIngestApi({ ctx: mockHookCtx(), config, store, rolloverApi, clock })
+  const session = { id: 'main-p3', header: { id: 'main-p3' } }
+
+  const inserted = ingestApi.handleSessionEvent(session, {
+    type: 'assistant/message',
+    seq: 16,
+    time: nowMs + 3_600_000,
+    surfaceOp: 'append',
+    data: {
+      message: {
+        id: 'a-handoff-ack',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Noted. I have my handoff note and carry on from here.' }],
+      },
+    },
+  })
+
+  assert.equal(inserted, false)
+  assert.equal(touchedAt, initialActivityAt)
+  assert.deepEqual(store.getMessagesForDate('2026-11-25'), [])
+})

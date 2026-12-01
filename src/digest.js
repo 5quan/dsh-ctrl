@@ -1,6 +1,8 @@
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { formatClock, estimateTokens } from './util.js'
 
+const SYNTHETIC_ASSISTANT_ACKS = new Set(['Noted. I have my handoff note and carry on from here.'])
+
 const DIGEST_SYSTEM_PROMPT = `你是一个严谨的个人秘书记忆归档助手。请将给定的当天对话原文整理成结构化的每日日报（Knowledge Wiki）。
 必须严格遵守以下规则：
 1. **绝对保真**：只能记录原文中确实出现过的事实、决定、纠偏和悬而未决的问题，绝不猜测或编造；技术细节必须保留精确的文件路径、端口、版本号、CLI 命令与报错码，禁止模糊概括或脱敏失真。
@@ -133,7 +135,9 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
       return { ok: true, skipped: true, reason: 'ALREADY_EXISTS', logicalDate, path: journalApi.journalPath(config.home, logicalDate) }
     }
 
-    const messages = store.getMessagesForDate(logicalDate, scope)
+    const messages = store.getMessagesForDate(logicalDate, scope).filter(
+      msg => !(msg.role === 'assistant' && SYNTHETIC_ASSISTANT_ACKS.has(String(msg.text ?? '').trim())),
+    )
     const notes = bufferApi.listItems({ scope, logicalDate, target: 'note', statuses: ['pending', 'approved'] })
 
     if (messages.length === 0 && notes.length === 0) {

@@ -3,6 +3,7 @@ import { detectUserCorrection } from './correction.js'
 import { anchorOf, extractTextBlocks, logicalDateOf, parseCardReplyText, stripSystemReminders } from './util.js'
 
 const USER_ALLOWED_KINDS = new Set(['user', 'user-question-reply'])
+const SYNTHETIC_ASSISTANT_ACKS = new Set(['Noted. I have my handoff note and carry on from here.'])
 
 function extractSemanticEntry(event) {
   if (!isAppendSurfaceEvent(event)) return undefined
@@ -10,7 +11,7 @@ function extractSemanticEntry(event) {
   if (event.type === 'assistant/message') {
     const raw = extractTextBlocks(event.data?.message?.content)
     const text = stripSystemReminders(raw)
-    if (text === '') return undefined
+    if (text === '' || SYNTHETIC_ASSISTANT_ACKS.has(text)) return undefined
     return { role: 'assistant', text }
   }
 
