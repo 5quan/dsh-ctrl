@@ -418,15 +418,38 @@ function workerSystemPrompt(worker) {
   ].join('\n')
 }
 
-function extractUsageFromAssistantMessage(message) {
-  const usage = message?.usage
+function usageChunk(stream) {
+  if (!Array.isArray(stream)) return undefined
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const record = stream[index]
+    if (record?.type === 'chunk' && record.chunk?.type === 'usage') return record.chunk.usage
+  }
+  return undefined
+}
+
+function tokenField(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0
+}
+
+function extractUsageTokens(usage) {
   if (!usage || typeof usage !== 'object') return 0
-  if (Number.isFinite(usage.totalTokens) && usage.totalTokens >= 0) return Math.trunc(usage.totalTokens)
-  if (Number.isFinite(usage.total_tokens) && usage.total_tokens >= 0) return Math.trunc(usage.total_tokens)
-  const input = Number(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? 0)
-  const outputTok = Number(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? 0)
-  const sum = (Number.isFinite(input) ? input : 0) + (Number.isFinite(outputTok) ? outputTok : 0)
-  return sum > 0 ? Math.trunc(sum) : 0
+  if (Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) return Math.trunc(usage.totalTokens)
+  if (Number.isFinite(usage.total_tokens) && usage.total_tokens > 0) return Math.trunc(usage.total_tokens)
+  const input = tokenField(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens)
+  const cacheRead = tokenField(usage.cacheReadTokens ?? usage.cache_read_tokens ?? usage.cache_read_input_tokens)
+  const cacheWrite = tokenField(usage.cacheWriteTokens ?? usage.cache_write_tokens ?? usage.cache_creation_input_tokens)
+  const outputTok = tokenField(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens)
+  return input + cacheRead + cacheWrite + outputTok
+}
+
+export function extractUsageFromEvent(event) {
+  const data = event?.data
+  if (!data || typeof data !== 'object') return 0
+  const usage = (event.type === 'assistant/message' ? data.usage : undefined)
+    ?? usageChunk(data.stream)
+    ?? data.message?.usage
+  return extractUsageTokens(usage)
 }
 
 /**
@@ -776,6 +799,8 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       workDir: dir,
       stepCount: 0,
       tokenUsage: 0,
+      usageByCall: new Map(),
+      usageRetry: null,
       turnError: null,
       report: null,
       progressReports: [],
@@ -1503,12 +1528,29 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     const worker = activeWorkers.get(sessionId)
     if (!worker) return
 
+    const data = event?.data ?? {}
     if (event?.type === 'step/end') {
       worker.stepCount += 1
       rt.mandateGuard?.checkBudget?.(worker)
-    } else if (event?.type === 'assistant/message') {
-      worker.tokenUsage += extractUsageFromAssistantMessage(event.data?.message)
-      rt.mandateGuard?.checkBudget?.(worker)
+    } else if (event?.type === 'llm/retry-started') {
+      worker.usageRetry = worker.usageRetry?.turn === data.turn && worker.usageRetry?.step === data.step
+        ? { ...worker.usageRetry, count: worker.usageRetry.count + 1 }
+        : { turn: data.turn, step: data.step, count: 1 }
+    } else if (event?.type === 'assistant/message' || event?.type === 'assistant/attempt') {
+      const tokens = extractUsageFromEvent(event)
+      if (tokens > 0) {
+        const usageByCall = (worker.usageByCall ??= new Map())
+        const hasTurnStep = Number.isInteger(data.turn) && Number.isInteger(data.step)
+        const attempt = hasTurnStep && worker.usageRetry?.turn === data.turn && worker.usageRetry?.step === data.step
+          ? worker.usageRetry.count
+          : 0
+        const key = hasTurnStep ? `${data.turn}:${data.step}:${attempt}` : `anon:${usageByCall.size}`
+        usageByCall.set(key, tokens)
+        let total = 0
+        for (const value of usageByCall.values()) total += value
+        worker.tokenUsage = total
+        rt.mandateGuard?.checkBudget?.(worker)
+      }
     } else if (event?.type === 'turn/end' && event.data?.reason?.kind === 'error') {
       const err = event.data.reason.error
       const code = typeof err?.code === 'string' ? err.code : 'TURN_ERROR'
