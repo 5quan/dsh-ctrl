@@ -963,3 +963,94 @@ test('dead dispatch_assignment effect marks assignment dispatch_failed, blocks t
   assert.match(h.chiefDeliveries[0].text, /\*\*blocked\*\*/)
   assert.match(h.chiefDeliveries[0].text, /sessionController down/)
 })
+
+test('trackWorkerSessionEvent records real DSH usage shapes, deduplicates attempts, and persists tokenUsage', async (t) => {
+  const h = setupHarness(t, {
+    workerHandler: async ({ callTool, emitEvent }) => {
+      // 1) assistant/attempt with stream usage chunk for turn 1, step 1 (attempt 0)
+      emitEvent('assistant/attempt', {
+        turn: 1,
+        step: 1,
+        stream: [
+          { type: 'chunk', chunk: { type: 'text', text: 'working' } },
+          { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 100, cacheReadTokens: 400, cacheWriteTokens: 50, outputTokens: 25 } } },
+        ],
+      })
+      // 2) Final assistant/message for same turn 1, step 1 (attempt 0) replaces earlier sample rather than double-counting
+      emitEvent('assistant/message', {
+        turn: 1,
+        step: 1,
+        usage: { inputTokens: 120, cacheReadTokens: 400, cacheWriteTokens: 50, outputTokens: 30 },
+      })
+      emitEvent('step/end', { turn: 1, step: 1 })
+      // 3) Retry on turn 1, step 2 counts both attempts separately
+      emitEvent('assistant/attempt', {
+        turn: 1,
+        step: 2,
+        stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 80, outputTokens: 20 } } }],
+      })
+      emitEvent('llm/retry-started', { turn: 1, step: 2 })
+      emitEvent('assistant/message', {
+        turn: 1,
+        step: 2,
+        usage: { inputTokens: 90, cacheReadTokens: 10, outputTokens: 50 },
+      })
+      emitEvent('step/end', { turn: 1, step: 2 })
+      await callTool('ticket_report', { status: 'review', summary: 'Tracked real DSH usage' })
+    },
+  })
+
+  await h.runTool('ticket_create', {
+    title: 'Real DSH Usage',
+    goal: 'Persist non-zero assignment tokenUsage',
+    acceptance: 'cmd: node -e "process.exit(0)"',
+  }, 'm1')
+  const ticket = h.rt.openTicketStore().list()[0]
+  await h.runTool('ticket_dispatch', { id: ticket.id }, 'm1')
+  await h.rt.ticketQueue.drain()
+
+  assert.equal(h.rt.openTicketStore().get(ticket.id).status, 'done')
+  const assignments = h.rt.openTicketStore().listAssignments({ ticketId: ticket.id })
+  assert.equal(assignments.length, 1)
+  // (120 + 400 + 50 + 30) + (80 + 20) + (90 + 10 + 50) = 600 + 100 + 150 = 850
+  assert.equal(assignments[0].stepCount, 2)
+  assert.equal(assignments[0].tokenUsage, 850)
+})
+
+test('real DSH event.data.usage trips mandate-guard maxTokens circuit breaker', async (t) => {
+  let cancelled = false
+  const h = setupHarness(t, {
+    workerHandler: async ({ agent, emitEvent, callTool }) => {
+      const origCancel = agent.cancel.bind(agent)
+      agent.cancel = (opts) => {
+        cancelled = true
+        origCancel(opts)
+      }
+      emitEvent('assistant/message', {
+        turn: 1,
+        step: 1,
+        usage: { inputTokens: 200, cacheReadTokens: 1000, outputTokens: 100 },
+      })
+      // Next step tool call should see circuitBreak latched and fail cleanly.
+      const res = await callTool('ticket_report', { status: 'review', summary: 'Should be blocked by budget' })
+      assert.match(String(res), /Circuit breaker|mandate|blocked/i)
+    },
+  })
+
+  await h.runTool('ticket_create', {
+    title: 'Token Circuit Breaker',
+    goal: 'Trip maxTokens via real DSH event.data.usage',
+    mandate: JSON.stringify({ maxTokens: 1200 }),
+  }, 'm1')
+  const ticket = h.rt.openTicketStore().list()[0]
+  await h.runTool('ticket_dispatch', { id: ticket.id }, 'm1')
+  await h.rt.ticketQueue.drain()
+
+  assert.equal(cancelled, true)
+  const blocked = h.rt.openTicketStore().get(ticket.id)
+  assert.equal(blocked.status, 'blocked')
+  assert.match(blocked.blockers, /token limit \(1300\/1200\)/)
+  const assignments = h.rt.openTicketStore().listAssignments({ ticketId: ticket.id })
+  assert.equal(assignments[0].reportStatus, 'circuit_broken')
+  assert.equal(assignments[0].tokenUsage, 1300)
+})
