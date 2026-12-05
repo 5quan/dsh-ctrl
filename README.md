@@ -24,17 +24,28 @@ dsh-ctrl/
 ├── ds-bot/                          # 上游 ds-bot (v0.3.6) 底座与 dsh-ctrl 定制扩展
 │   ├── index.js                     # 插件入口（在 MODULES 中挂载 ctrl 扩展）
 │   └── src/
+│       ├── client/
+│       │   └── ctrl/                # dsh-ctrl 自研前端模块（记忆治理 / 待我处理 / 时间线 / 用量卡）
+│       │       ├── copy.js          # 前端文案统一配置
+│       │       ├── ctrl-styles.js   # ctrl 侧栏与时间线样式
+│       │       ├── inbox-panel.js   # “待我处理”角标与待审事项面板
+│       │       ├── memory-panel.js  # 对接 dshMemory 的记忆治理面板
+│       │       ├── ticket-usage-card.js # 按 Ticket 归因展示模型用量
+│       │       └── timeline.js      # 按日期分隔连续时间线视图
 │       └── host/
 │           ├── ctrl/                # dsh-ctrl 自研后端模块（与上游代码严格隔离）
 │           │   ├── index.js         # ctrl 模块统一注册入口
 │           │   ├── tickets.js       # Ticket/Assignment/Effects v3 状态机与工单工具
-│           │   ├── ticket-queue.js  # 单 Ticket 串行队列 + 并发槽 + 人类优先槽
-│           │   ├── worker-executor.js # 一次性隔离 Worker 执行、ticket_report 与分层验收
-│           │   ├── mandate-guard.js # tools/pre-execute Mandate 硬拦截与步数熔断
+│           │   ├── ticket-queue.js  # 单 Ticket 串行队列 + 并发槽 + 人类优先槽 + 死信兜底
+│           │   ├── worker-executor.js # 一次性隔离 Worker 执行、ticket_report、用量统计与分层验收
+│           │   ├── mandate-guard.js # tools/pre-execute Mandate 硬拦截与步数/Token 熔断
 │           │   ├── artifacts.js     # 大输出 artifact:// 落盘与过期 GC
 │           │   ├── memory-bridge.js # dshMemory 服务单向消费与终态复盘/留痕
 │           │   ├── day-rollover.js  # 监听 dsh-memory/day-rolled-over 驱动轻量换段
-│           │   └── briefing.js      # 聚合晨报 + 待处理工单的统一晨报卡片
+│           │   ├── briefing.js      # 聚合晨报 + 待处理工单的统一晨报卡片
+│           │   ├── deadline-watcher.js # Deadline 到期与停滞工单定时巡检
+│           │   ├── event-router.js  # 邮箱 / IM 确定性外部事件路由器
+│           │   └── panel-api.js     # 前端记忆与“待我处理”面板服务端接口
 │           └── ...                  # 上游 ds-bot 宿主机模块（Web/IM/浏览器/Part 引擎等）
 │   └── test/
 │       └── ctrl/                    # dsh-ctrl 专属单元测试

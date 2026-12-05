@@ -1,67 +1,90 @@
-# 项目交接文档（Handoff）
+# 项目交接文档（2026-12-05）
 
-> 更新日期：2026-11-26
+> **定位**：让新会话在 1 分钟内对齐三仓基线、已完成里程碑、未关 Issue、本地测试命令与硬性红线，直接投入开发。  
+> 完整架构见 [ARCHITECTURE.md](ARCHITECTURE.md)，需求拆解见 [ROADMAP.md](ROADMAP.md)，开发流程见 [SPEC.md](SPEC.md)。
 
-## 1. 当前定位与环境现状
+---
 
-### 1.1 总体分工与已拍板定位
-- **平级三层架构**：`5quan/dsh-memory`（独立记忆插件）与 `5quan/dsh-ctrl`（Bot 外壳、模糊会话、工单与编排）作为平级插件挂载于同一 DSH（Cordis）总线；`dsh-ctrl` **单向消费** `dsh-memory` 的 `dshMemory` 服务与 `dsh-memory/day-rolled-over` 事件，`dsh-memory` 保持零 `ds-bot` 依赖。
-- **记忆与避坑全归 `dsh-memory`**：包括每日日报、`PROFILE.md`、`entities/` 实体卡、统一缓冲区、晨报、自动纠偏以及后续避坑经验（Lessons/Playbooks）；`dsh-ctrl` 运行期关闭 `memory: false`（同步静音原生 `learning.js`），只保留执行层的工具/技能（`capabilities`）。
-- **先隔离、后精简**：`dsh-ctrl` 自研代码统一隔离在 `ds-bot/src/host/ctrl/`（单测在 `ds-bot/test/ctrl/`），待核心“记忆联动 + 一次性 Worker 闭环 + 事件路由”跑稳后，再集中删减确认无用的 `ds-bot` 上游代码。
+## 1. 三仓当前基线（2026-12-05）
 
-### 1.2 开发环境现场（Windows 本地主力）
-- Node.js：`v24.9.0`（支持内置 `node:sqlite`），pnpm：`12.3.4`
-- DeepSeek Harness Desktop：`0.2.2-rc.5`（未改动日常桌面配置）
-- 全局 `dsh` CLI：`0.2.2-rc.5`
-- 独立开发 Profile：`C:\Users\5quan\.dsh\profiles\bot-dev`
-  - 已通过 `link:D:/project/dsh-plguin/dsh-ctrl/ds-bot` 与 `link:D:/project/dsh-plguin/dsh-memory` 挂载双本地插件（参考 [`deploy/profiles/bot-dev.patch.yml`](../deploy/profiles/bot-dev.patch.yml)）；
-  - 复用默认 `C:\Users\5quan\.dsh\.credentials.yaml` 与桌面端模型配置（写入 `profiles/bot-dev/cordis.patch.yml`，绝不创建 `$DSH_HOME/cordis.patch.yml`）。
-- 常用本地命令：
+| 仓库 | 本地路径 | 最新基线 | 当前状态 |
+|---|---|---|---|
+| **`5quan/dsh-ctrl`** | `D:\project\dsh-plguin\dsh-ctrl` | `main` (`62fe147` + 文档同步) | **Phase 0–4（P0/P1/P2）与 Phase 5 P3-1（`#17`/PR `#25`）全部完成**；已完成两轮实机 `bot-dev` + 真实 LLM E2E，并合入 `#27`（PR `#28`）与 `#29`（PR `#30`）两项实机修复 |
+| **`5quan/dsh-memory`** | `D:\project\dsh-plguin\dsh-memory` | `main` (`d47b25f` + 文档同步) | **M1–M5.5、`#9`、`#13`、`#18` 及合成换段 ack 过滤全部完成**；零 `ds-bot` 依赖 |
+| **`5quan/dsh-Go`** | `D:\project\dsh-plguin\dsh-Go` | `main` (`4a9affc6`) | `fork` 指向 `5quan/dsh-Go`，`origin` 指向 `ccch1mneyyy/dsh-Go`；`PR #1`（模型列表/配置报错提示与协议切换）已合入，待 P3-3 多端联调 |
+
+### 最近关键提交与实机验证基线
+- `dsh-ctrl` `62fe147`（[`#29`](https://github.com/5quan/dsh-ctrl/issues/29) / PR `#30`）：修复真实 DSH 事件流中 `assignments.token_usage === 0`（兼容 `event.data.usage` 与 `stream` usage chunk，按 `(turn, step, attempt)` 去重并处理 `llm/retry-started`）。
+- `dsh-ctrl` `075707c`（[`#27`](https://github.com/5quan/dsh-ctrl/issues/27) / PR `#28`）：修复真实 DSH `ctx.sessionTitle.rename` 同步调用 `.catch()` 报错，并增加 `ticket-queue.js` `onDead` 死信回调，dispatch 耗尽自动标 `dispatch_failed`、Ticket 转 `blocked` 并唤醒 `Chief`。
+- `dsh-ctrl` `c0303d4` & `dsh-memory` `d47b25f`：屏蔽跨日换段合成 ack（`SYNTHETIC_ASSISTANT_ACKS`），跨日结保留尾部对话行并同步文档。
+- **实机 `bot-dev` + 真实 LLM E2E 已验收通过的场景（12-01 & 12-05）**：
+  1. 记忆写入、凭据脱敏拦截、缓冲区审核、Web 侧栏「待我处理」角标与手动日结；
+  2. Worker 写文件 + `file_nonempty` 自动验收 `done` + Ticket 用量准确归因；
+  3. 只读 Mandate 硬拦截转 `waiting_user`；
+  4. `artifact://` 大输出落盘与 `artifact_read` 分段回读 + `memory_forget` 联动清理；
+  5. `maxTokens` 熔断（触发 `report_status: 'circuit_broken'` 并阻止越限写盘）；
+  6. 首次产出不达标自动打回重做 + Independent Reviewer 独立评审放行 `done`；
+  7. `Deadline Watcher` 1 分钟到期测试：即将到期与逾期提醒精准触发且零重复刷屏。
+
+---
+
+## 2. 当前未关 Issue（按推荐推进顺序）
+
+1. **按任务方向推荐模型 & 日结/做梦模型拆分**（需求已敲定，可直接拆 PR 实施）
+   - [`5quan/dsh-ctrl#26`](https://github.com/5quan/dsh-ctrl/issues/26)：按任务方向模型推荐表、Worker/Reviewer 角色默认模型与面板配置
+   - [`5quan/dsh-memory#19`](https://github.com/5quan/dsh-memory/issues/19)：拆分 `digest.llm` 与 `dream.llm` 独立模型配置（保留 `llm` 通用回退）
+2. **家机常驻与多端联调（P3-3）**
+   - [`5quan/dsh-ctrl#19`](https://github.com/5quan/dsh-ctrl/issues/19)：家机常驻部署、Cloudflare Tunnel 穿透与 `dsh-Go`/IM 多端联调（可顺手确认并关闭已修复的早期跟踪单 [`5quan/dsh-ctrl#1`](https://github.com/5quan/dsh-ctrl/issues/1)）
+3. **上游 `ds-bot` 精准瘦身（P3-2）**
+   - [`5quan/dsh-ctrl#18`](https://github.com/5quan/dsh-ctrl/issues/18)：集中清理确认不用的上游 `ds-bot` 模块与死代码
+4. **Skill 体系与总控 Epic**
+   - [`5quan/dsh-ctrl#24`](https://github.com/5quan/dsh-ctrl/issues/24)：Skill 体系设计与核心能力梳理（含定时任务等工作流规范）
+   - [`5quan/dsh-ctrl#2`](https://github.com/5quan/dsh-ctrl/issues/2)：`[Epic]` Chief 个人助理总控单
+5. **`dsh-memory` 远期优化**
+   - [`5quan/dsh-memory#17`](https://github.com/5quan/dsh-memory/issues/17)：多 `scope` 场景下后台切日与 Dream 遍历 `ingest.includeScopes`
+   - [`5quan/dsh-memory#16`](https://github.com/5quan/dsh-memory/issues/16)：可选本地向量检索优化（10 层遗忘零残留、增量同步性能与语义扩展）
+
+---
+
+## 3. 本地开发、构建与测试命令
+
+> 运行环境为 Windows PowerShell 5.1（不支持 `&&`，请用 `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`）。  
+> ⚠️ **前端构建注意**：构建 `ds-bot` 前端请直接跑 `node scripts/build-client.mjs`（校验跑 `--check`），不要跑 `npm run build`（依赖未声明）。
+
+- **`dsh-ctrl/ds-bot` 验证**（当前基线：`lint` 0 errors，`test:ctrl` **74/74** 全绿）：
   ```powershell
-  # 启动本地双插件调试网页（改 src/host/ 后重启即可）
-  dsh --profile bot-dev --no-open --port 3085
-
-  # 在 ds-bot/ 下跑校验与单测
+  Set-Location D:\project\dsh-plguin\dsh-ctrl\ds-bot
   npm run lint
   node scripts/build-client.mjs --check
   npm run test:ctrl
-  node --import ./test/harness-resolve.mjs --test test/install.test.js test/learning.test.js
   ```
-- **已归档环境**：旧 Linux 云服务器（`47.111.21.130`）已到期释放，原单元文件已移至 [`deploy/archive/systemd/ds-bot.service`](../deploy/archive/systemd/ds-bot.service)。
-
-### 1.3 各仓库进度盘点
-- **`5quan/dsh-memory`（平级独立仓库，进度已就绪）**：
-  - **M1–M5.5 与 [`#13`](https://github.com/5quan/dsh-memory/issues/13) 已全部完成**：原文归档与 FTS5、空闲切日不可变日报、按日轮转缓冲区、OpenViking L0/L1/L2 历史总览、`entities/` 实体卡、冷启动引导、每日晨报、轻量自动纠偏、M4 Dream 后台整理与回滚、M5 避坑经验 `lessons/`（`matchLessons` + `target: 'lesson:<名称>'`）、DSH `.volatile()` 实时设置开关、公开 Cordis 服务契约 `dshMemory`（`src/service.js`，含 `contractVersion: 1`）与日结事件 `dsh-memory/day-rolled-over`，以及 `#13` 的 `subagent` 默认上下文隔离、工具只读边界与卡片正文检索；目前仅余 Open Issue [`#9`](https://github.com/5quan/dsh-memory/issues/9)（待实机后体验/安全优化）。
-- **`5quan/dsh-ctrl`（本仓库）**：
-  - [`#1`](https://github.com/5quan/dsh-ctrl/issues/1)：`dsh-Go` 自定义渠道协议切换与错误提示跟踪。
-  - [`#2`](https://github.com/5quan/dsh-ctrl/issues/2)：`[Epic]` 实现真人式个人助理（`Chief`）。
-  - [`#3`](https://github.com/5quan/dsh-ctrl/issues/3)（已合入 `main` @ `57ab970`）：`tickets.sqlite` v2 状态机、4 个 Ticket 工具、权限隔离、`parts.js` 换段摘要注入。
-  - **Phase A & P0（[`#5`](https://github.com/5quan/dsh-ctrl/issues/5)，已合入 `main` @ `865ccab`）**：建立 `ds-bot/src/host/ctrl/` 与 `ds-bot/test/ctrl/` 隔离区；实现 `ctrl/memory-bridge.js`、`ctrl/day-rollover.js` + `parts.js` 轻量 `dayRollover`、`ctrl/briefing.js`、`ctrl/tickets.js` 终态复盘反哺。
-  - **P1（[`#7`](https://github.com/5quan/dsh-ctrl/issues/7)、[`#9`](https://github.com/5quan/dsh-ctrl/issues/9)、[`#11`](https://github.com/5quan/dsh-ctrl/issues/11)，已全部合入 `main`）**：完成 `tickets.sqlite` v3（结构化 `mandate` + `assignments` / `effects` 持久队列 + 合法 `resume`）、`ctrl/ticket-queue.js`、`ctrl/artifacts.js`、`ctrl/worker-executor.js`（隔离临时会话 + `ticket_report` + 分层验收）、`ctrl/mandate-guard.js`（`tools/pre-execute` 硬拦截 + 步数熔断）及 `approvals.js` 隐藏审批接管。
-  - **在途 [`#12`](https://github.com/5quan/dsh-ctrl/issues/12) / [`PR #14`](https://github.com/5quan/dsh-ctrl/pull/14)**：Worker/Reviewer 记忆工具白名单沙箱、Ticket `done` 终态日报留痕、检索提示词分工与临时 Artifact 过期 GC。
-- **`5quan/dsh-Go`**：
-  - 已有 [`PR #1`](https://github.com/5quan/dsh-Go/pull/1)（待核心后端闭环跑稳后再恢复联调；当前优先通过 `show_view` 交互卡片承接 UI）。
+- **`dsh-memory` 验证**（当前基线：`npm test` **48/48** 全绿）：
+  ```powershell
+  Set-Location D:\project\dsh-plguin\dsh-memory
+  npm test
+  npm run eval:llm -- --dry-run
+  ```
+- **启动本地双插件联调（`bot-dev`）**：
+  ```powershell
+  dsh --profile bot-dev web --port 3085
+  ```
+  启动后从标准输出获取带一次性 token 的访问链接（`http://127.0.0.1:3085/?token=...`），**切勿把 token 输出到文档、Issue 或聊天记录中**。
 
 ---
 
-## 2. 关键避坑约束（不要踩的坑）
+## 4. 已知环境现象与现场备注
 
-1. **不要在 `$DSH_HOME/cordis.patch.yml` 写入 `llm-pi-ai` 或 `agent-default-model`**：Home patch 会导致 DSH 拒绝客户端通过 `settings/mutate` 保存模型配置。
-2. **CLI 与桌面端共用 `~/.dsh` 时的写锁规则**：`ds-bot` 通过 `~/.dsh/bot/state.lock` 保证单写者；同时开启两个实例时后启动的一方会变为只读（`bot/read-only`）。
-3. **不要直接跑 `npm run build`**：`dsh-ctrl` 未包含上游同级 `../link/` 目录，构建前端请用 `node scripts/build-client.mjs`（全量 `npm test` 基线中 `link-bundle.test.js` 和 `phone.test.js` 也因此原因跳过/预期失败）。
-4. **不要修改 `node_modules/@deepseek-ai/dsh` 核心源码**：所有能力均以插件方式扩展。
-5. **日结换段不要直接调原版 `rt.newPart()`**：原版 `newPart()` 会再调一次 LLM 写 8 段笔记并搬运 16k 旧消息，会与 `dsh-memory` 冻结前缀里的昨日日报重复。需做轻量 `dayRollover` 换段路径。
+1. **Windows `pwsh` 工具退出码 `3221225794`（`0xC0000142`）**：在本地 `bot-dev` 中让 Worker 调 `pwsh` 多次出现 Windows DLL/进程初始化失败，但内置文件工具（`read`/`write` 等）完全正常；若后续需要跑命令型 Worker，需优先排查此问题（详见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 第 4 节）。
+2. **窄屏 UI 细节**：约 `601x790` 窄视口展开左侧栏时，主聊天区左侧边缘略被遮挡；收起侧栏或桌面 `1280x860` 显示正常。
+3. **测试现场遗留**：本机 `bot-dev` 侧栏「待我处理」里保留了 2 条 12-01 复测生成的待审记忆缓冲，留待用户自行确认或删除，勿擅自清空。
 
 ---
 
-## 3. 下一步开发顺序（详见 [ROADMAP.md](ROADMAP.md)）
+## 5. 新会话绝对红线（必守）
 
-1. **P0（Phase 2 · ✅ 已完成） & P1（Phase 3 · ✅ 核心已合入，`#12` 待合入）**：
-   - 合入在途 [`PR #14`](https://github.com/5quan/dsh-ctrl/pull/14)（[`#12`](https://github.com/5quan/dsh-ctrl/issues/12)），并在 `bot-dev`（`3085` 端口）完成一轮双插件实机联调体验；
-   - 配套补齐换 Part 卡片预热与 `memory_forget` 联动清理孤儿 `artifacts/`（[`#15`](https://github.com/5quan/dsh-ctrl/issues/15)）。
-2. **P2（Phase 4 · 当前优先 · [`#16`](https://github.com/5quan/dsh-ctrl/issues/16)）：主动唤醒与确定性事件路由（`R-3.1` ~ `R-3.2`）**
-   - 实现 `ctrl/deadline-watcher.js` 与 `ctrl/event-router.js`：Deadline/停滞巡检（`tickets.listDue()`）、外部事件（IM/邮箱）确定性去重过滤与命中路由。
-3. **P3（Phase 5）：前端整合、精准瘦身与常驻部署（`R-4.1` ~ `R-4.3`）**
-   - [`#17`](https://github.com/5quan/dsh-ctrl/issues/17)（`R-4.1`）：`ds-bot/src/client/ctrl/` 替换记忆面板接 `dshMemory` + 增加极简“待我处理”面板 + 按 Ticket 归因统计消耗；
-   - [`#18`](https://github.com/5quan/dsh-ctrl/issues/18)（`R-4.2`）：**集中删减确认无用的 `ds-bot` 上游模块**（如原生 `memory*.js`、`learning.js` 等）；
-   - [`#19`](https://github.com/5quan/dsh-ctrl/issues/19)（`R-4.3`）：家机常驻 + Cloudflare Tunnel + `dsh-Go` / IM 随时可用；按需评估 `local-agents/` 与多员工工作群。
+- 严禁修改 `node_modules/@deepseek-ai/dsh` 核心源码。
+- 严禁向 `\$DSH_HOME/cordis.patch.yml` 写入 `llm-pi-ai` 或 `agent-default-model`（会导致客户端设置页保存被 home patch 拒绝）。
+- 严禁修改或污染用户日常使用的 desktop profile（`~/.dsh/profiles/desktop`）。
+- 保持 `dsh-memory` 零 `ds-bot` / `ticket` / `worker` 耦合，所有联动统一通过 `dshMemory` 服务与 `dsh-memory/day-rolled-over` 单向消费。
+- 避免多个进程/会话同时操作同一 `bot-dev` 目录下的 `tickets.sqlite` 与 `state.lock`。
+- 非单纯文档同步的逻辑改动，按 [SPEC.md](SPEC.md) 先确认或建立 Issue 再开分支提 PR。

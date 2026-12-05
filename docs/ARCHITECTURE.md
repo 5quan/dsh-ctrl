@@ -41,7 +41,7 @@
 
 | 归属领域 | 负责方 | 说明 |
 |---|---|---|
-| **记忆系统与避坑经验** | **`5quan/dsh-memory`**（M1–M5 已完成） | 统一承担：原文归档（`archive.sqlite` + FTS5）、时间轴不可变日报（`journals/`）、核心画像（`PROFILE.md`）、实体档案（`entities/`）、**程序性避坑经验 / 教训卡片（`lessons/` / Playbooks）**、OpenViking 历史总览（L0/L1/L2）、统一缓冲区与晨报汇总（`buffer/` + `briefing`）、自动纠偏捕获（`correction`）以及 M4 Dream 后台自维护与回滚。 |
+| **记忆系统与避坑经验** | **`5quan/dsh-memory`**（M1–M5.5、`#9` & `#13` 已完成） | 统一承担：原文归档（`archive.sqlite` + FTS5）、时间轴不可变日报（`journals/`）、核心画像（`PROFILE.md`）、实体档案（`entities/`）、**程序性避坑经验 / 教训卡片（`lessons/` / Playbooks）**、OpenViking 历史总览（L0/L1/L2）、统一缓冲区与晨报汇总（`buffer/` + `briefing`）、自动纠偏捕获（`correction`）以及 M4 Dream 后台自维护与回滚。 |
 | **可执行技能与工具挂载** | **DSH / `dsh-ctrl` 执行层** | 工具声明、MCP 挂载、`capabilities` / `SKILL.md` 能力配置属于执行手脚，留在本仓执行层管理。 |
 | **原生旧记忆与旧学习轮询** | **静音（后期删除）** | 通过 Profile 配置 `memory: false`（自动同时关闭 `ds-bot` 原生 `memory*.js` 与 `learning.js`），避免双记忆前缀、双确认卡片与重复烧 Token。 |
 
@@ -130,8 +130,8 @@ flowchart TB
 |---|---|---|---|
 | **Phase 0** | 本地基线 | Windows 本地开发与单测环境（`dsh@0.2.2-rc.5` + `bot-dev` `link:` 挂载） | ✅ 已完成 |
 | **Phase 1** | 任务底座 & 隔离整理（[`#3`](https://github.com/5quan/dsh-ctrl/issues/3)） | `tickets.sqlite` v2 状态机 + 4 个工单工具 + 换段摘要注入；`ctrl/` 目录隔离与文档/`deploy/` 校准 | ✅ 已完成 |
-| **外部平级** | **`dsh-memory`（M1–M5.5 & `#13`）** | 原文归档、空闲切日不可变日报、缓冲区、OpenViking L0/L1/L2、实体卡、冷启动、晨报、自动纠偏、M4 Dream 整理与回滚、M5 避坑经验 `lessons/`（`matchLessons`）、`.volatile()` 实时设置、`#13` `subagent` 默认隔离/只读边界/卡片正文检索及公开 Cordis 服务契约 | ✅ 已在 `5quan/dsh-memory` 完成 |
+| **外部平级** | **`dsh-memory`（M1–M5.5、`#9`、`#13` & `#18`）** | 原文归档、空闲切日不可变日报、缓冲区、OpenViking L0/L1/L2、实体卡、冷启动、晨报、自动纠偏、M4 Dream 整理与回滚、M5 避坑经验 `lessons/`（`matchLessons`）、`.volatile()` 实时设置、`#13` `subagent` 默认隔离/只读边界/卡片正文检索、`#9` Prompt/模式/安全防投毒与公开 Cordis 服务契约 | ✅ 已在 `5quan/dsh-memory` 完成 |
 | **Phase 2（P0）** | **记忆对接与模糊切日** | `ctrl/memory-bridge.js`（事件订阅/实体与避坑召回/终态复盘投递）+ `ctrl/day-rollover.js`（`parts.js` 轻量 `dayRollover` 换段）+ `ctrl/briefing.js`（统一晨报去重卡片） | ✅ 已完成 |
-| **Phase 3（P1）** | **一次性 Worker 闭环（P1 核心）** | `assignments` + `effects` 持久表、`ctrl/ticket-queue.js`（串行队列+并发槽）、`ctrl/worker-executor.js`（隔离临时 Session + 结构化 `ticket_report` + 分层验收）、`ctrl/artifacts.js`（大输出落盘）、`ctrl/mandate-guard.js`（硬拦截）与 `approvals.js` 隐藏审批接管；配套加固 `#12`（工具白名单沙箱/终态留痕/GC）见在途 `PR #14` | ✅ 核心已完成（`#7`/`#9`/`#11` 已合入；`#12` 在途） |
-| **Phase 4（当前优先）** | **主动唤醒与事件路由（P2）** | `ctrl/event-router.js`（确定性去重与规则路由）、`tickets.listDue()` Deadline/卡死巡检、接通邮箱/IM 作为触发源 | ⏳ 当前优先 |
-| **Phase 5** | **前端整合、大瘦身与常驻部署（P3）** | `client/ctrl/` 改造记忆面板接 `dshMemory` + 极简“待我处理”面板、按 Ticket 归因统计用量、**集中删减确认不用的 `ds-bot` 上游代码**、家机常驻 + Cloudflare Tunnel + `dsh-Go`/IM 接入；按需评估多员工工作群 | ⏳ 远期 |
+| **Phase 3（P1）** | **一次性 Worker 闭环（P1 核心与加固）** | `assignments` + `effects` 持久表、`ctrl/ticket-queue.js`（串行队列+并发槽+死信兜底）、`ctrl/worker-executor.js`（隔离临时 Session + 结构化 `ticket_report` + 分层验收 + 真实 Token 统计）、`ctrl/artifacts.js`（大输出落盘+GC）、`ctrl/mandate-guard.js`（硬拦截）与 `approvals.js` 隐藏审批接管；配套加固 `#12`/`#15` 与实机修复 `#27`/`#29` | ✅ 已完成（`#7`/`#9`/`#11`/`#12`/`#15`/`#27`/`#29` 已合入） |
+| **Phase 4（P2）** | **主动唤醒与事件路由** | `ctrl/event-router.js`（确定性去重与规则路由）、`ctrl/deadline-watcher.js`（`tickets.listDue()` Deadline/停滞巡检）、接通邮箱/IM 作为触发源 | ✅ 已完成（`#16`/`#20` 已合入） |
+| **Phase 5（P3）** | **前端整合、模型路由、大瘦身与常驻部署** | `client/ctrl/` + `panel-api.js` 改造记忆面板接 `dshMemory`、极简“待我处理”面板与按 Ticket 归因用量统计（`#17` 已合入）；待办：按方向模型推荐与角色默认模型（`#26`）、**集中删减确认不用的 `ds-bot` 上游代码**（`#18`）、家机常驻 + Cloudflare Tunnel + `dsh-Go`/IM 接入（`#19`）与 Skill 体系梳理（`#24`） | 🚧 进行中（P3-1 `#17` 已合入；待办 `#18`/`#19`/`#24`/`#26`） |
