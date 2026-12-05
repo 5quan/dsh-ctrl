@@ -14,7 +14,7 @@
   - **在原版 DSH 中**：开箱独立运行（注册 15 个 `memory_*` 工具、自动切日、晨报与冷启动、DSH 原生设置面板实时开关）。
   - **搭配 `dsh-ctrl` / `ds-bot` 时**：保持单向解耦——`ds-bot` 侧配置 `memory: false`（同步静音自带 `MEMORY.md` 与 `learning.js`），通过 Cordis 服务 **`dshMemory`** 与标准事件 **`dsh-memory/day-rolled-over`** 单向消费 `dsh-memory`，实现轻量换段、统一晨报、Worker 实体/避坑经验拉取以及任务复盘回灌。
 
-### 已完成里程碑总览（M1–M5.5 & `#13`）
+### 已完成里程碑总览（M1–M5.5、#9 & #13）
 
 | 阶段 | 状态 | 核心能力 |
 |---|---|---|
@@ -233,6 +233,10 @@
   3. 冻结前缀按闲置时长 + 内容 SHA-256 指纹刷新（`snapshotRefreshIdleMinutes`）；
   4. 可选本地 SQLite `Float32Array` BLOB 向量 + RRF 混合重排派生检索（`retrieval.vector.enabled`，零外部向量库、默认关闭）；
   5. 写入侧记忆投毒 / 提示注入拦截与红队验收（`guard.blockPromptInjection`）。
+- **当前待办 Issue（Backlog）**：
+  - [`#19`](https://github.com/5quan/dsh-memory/issues/19)：拆分 `digest.llm` 与 `dream.llm` 独立模型配置（保留 `llm` 通用回退，配合 `dsh-ctrl#26`）
+  - [`#17`](https://github.com/5quan/dsh-memory/issues/17)：多 `scope` 场景下后台切日与 Dream 支持遍历 `ingest.includeScopes`
+  - [`#16`](https://github.com/5quan/dsh-memory/issues/16)：优化可选本地向量检索（遗忘 10 层零残留、增量同步性能与语义扩展）
 
 ## 延伸文档
 

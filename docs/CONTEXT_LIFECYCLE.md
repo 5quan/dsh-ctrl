@@ -1,6 +1,6 @@
 # 上下文全生命周期与检索回忆策略复盘
 
-> 记录日期：2026-11-24（状态同步：2026-11-26）  
+> 记录日期：2026-11-24（状态同步：2026-12-05）  
 > 适用范围：`dsh-memory` + `dsh-ctrl`（定制 `ds-bot`）联调全链路  
 > 定位：彻底厘清每一轮发给大模型的上下文长什么样、怎么随时间切换，以及遇到未知信息时“先查什么、怎么查最顺手、后续怎么改最合理”。
 
@@ -92,7 +92,7 @@ stateDiagram-v2
 
 ### （一）提示词与检索体验摩擦点
 
-1. **【指令冲突 · 🚧 进行中 `dsh-ctrl#12` / `PR #14`】两套原话检索工具在提示词里“左右互搏”**
+1. **【指令冲突 · ✅ 已合入 `dsh-ctrl#12` / `PR #14`】两套原话检索工具在提示词里“左右互搏”**
    - **现状**：Layer 2（`ds-bot/src/host/prompt.js` 第 23 行）教模型“找早期原话细节调 `read_own_chat`（`[part 2 #1234]` 锚点）”；紧接着 Layer 3（`dsh-memory/src/context.js` `USAGE_GUIDANCE`）又教模型“查历史原话调 `memory_search` + `memory_read_context`（`chat://` 锚点）”。
    - **优化方案**：双插件联调时明确主次——**跨天/跨段搜个人对话统一走 `memory_search` + `memory_read_context`**，`read_own_chat` 仅降级用于查看旧 Part 的 `[Handoff]` 交接笔记或群聊上下文，避免模型选工具纠结。
 2. **【引导平铺 · ✅ 已合入 `#9` / `PR #15`】`USAGE_GUIDANCE` 已改为“按意图决策路由表”**
@@ -104,19 +104,19 @@ stateDiagram-v2
 
 ### （二）代码级上下文与存储隐蔽盲区
 
-5. **【高危 · ✅ 已落地 `dsh-memory#13`；工具面收口见 `dsh-ctrl#12` / `PR #14`】隔离 Worker 会被默认塞入 ~6.5k 个人记忆冻结前缀**
+5. **【高危 · ✅ 已合入 `dsh-memory#13` 与 `dsh-ctrl#12` / `PR #14`】隔离 Worker 会被默认塞入 ~6.5k 个人记忆冻结前缀**
    - **根因**：`dsh-memory/src/context.js` 的 `sectionFor` 在装配 Layer 3 静态前缀时，仅检查了 `effectiveMode(sessionId) === 'off'`，**未过滤 `session.header.origin === 'subagent'` 或 `worker-*` 会话**（`isSubagent` 目前只在 `pre-step` 中拦了晨报/冷启动，没拦 System Prompt）。
    - **已落地解法**：`dsh-memory#13` 已默认对 `origin === 'subagent'` 跳过冻结前缀（不写 `snapshots/`）与 `dsh-memory/delta`（新增 `.volatile()` 开关 `ingest.injectSubagentContext: false`），并增加 15 个工具的子会话只读安全边界；`dsh-ctrl#12`（`PR #14`）同步在编排侧收口 Worker/Reviewer 可见工具白名单。
 6. **【检索死角 · ✅ 已落地 `dsh-memory#13`】`memory_search` 漏搜了 `entities/*.md` 与 `lessons/*.md` 正文**
    - **根因**：`dsh-memory/src/tools.js` 的 `memory_search` 原先只检索 `archive.sqlite`（对话原文）与 `journals/*.md`（日报），未扫描实体卡与避坑卡正文。
    - **已落地解法**：`dsh-memory#13` 已补齐 `searchEntities` / `searchLessons` 正文扫描并归入 `### Card Matches` 分组返回（严格 `AND` 优先 + 多词 `OR` 降级）。
-7. **【换段断片 · 📋 已建 Issue [`dsh-ctrl#15`](https://github.com/5quan/dsh-ctrl/issues/15)】日内重型换 Part 时，上一轮刚触发的实体/避坑卡语境会丢失**
+7. **【换段断片 · ✅ 已合入 [`dsh-ctrl#15`](https://github.com/5quan/dsh-ctrl/issues/15)】日内重型换 Part 时，上一轮刚触发的实体/避坑卡语境会丢失**
    - **根因**：`ds-bot/src/host/parts.js` 的 `historyEntry` 在向新 Part 搬运最近 16k 原话时，只保留 `source.kind === 'user'`，会自动剥离上个 Part 动态插入的 `dsh-memory/delta` 卡片消息。
    - **后果**：上个 Part 刚聊完“服务器 A”便触发日内换段，用户紧接着用代词提问（如“去看看**它**的日志”），新 Part 既未继承旧卡片、新消息里又不含实体别名，导致模型瞬间“断片”。
    - **解法**：日内换段时从搬运的 `recent` 原话中做一次轻量 `matchEntities / matchLessons` 预热注入，或在交接笔记中保留当前活跃实体名。
-8. **【磁盘与隐私 · 🚧 部分在途 / 余项已建 [`dsh-ctrl#15`](https://github.com/5quan/dsh-ctrl/issues/15)】`artifacts/` 缺过期回收（GC）与主动遗忘联动**
+8. **【磁盘与隐私 · ✅ 已合入 `dsh-ctrl#12` / `PR #14` 与 [`dsh-ctrl#15`](https://github.com/5quan/dsh-ctrl/issues/15)】`artifacts/` 缺过期回收（GC）与主动遗忘联动**
    - **根因**：`ds-bot/src/host/ctrl/artifacts.js` 将所有 `> 12,000` 字符的工具输出持久化为 `~/.dsh/bot/artifacts/art-*.txt`，当前尚无 TTL 清理机制。
-   - **进度与待办**：① 过期孤儿文件 GC（默认 14 天、保留工单引用句柄）已在 `dsh-ctrl#12`（`PR #14`）实现；② `memory_forget` 遗忘时联动清理对应会话/时间窗关联的孤儿 `art-*.txt` 已归入 [`dsh-ctrl#15`](https://github.com/5quan/dsh-ctrl/issues/15)。
+   - **已落地解法**：① 过期孤儿文件 GC（默认 14 天、保留工单引用句柄）已在 `dsh-ctrl#12`（`PR #14`）实现；② `memory_forget` 遗忘时联动清理对应会话/时间窗关联的孤儿 `art-*.txt` 已在 [`dsh-ctrl#15`](https://github.com/5quan/dsh-ctrl/issues/15) 合入。
 
 ---
 
@@ -125,6 +125,6 @@ stateDiagram-v2
 | 编号 | 事项 | 归属仓库 | 当前状态 |
 |---|---|---|---|
 | **第 5、6 项** | `subagent` 默认前缀隔离、只读工具边界、`memory_search` 卡片正文检索 | `5quan/dsh-memory` | ✅ 已合入（`#13` / PR `#14`） |
-| **第 1、5（白名单）、8（过期 GC）** | 检索提示词分工、Worker/Reviewer 工具白名单、Artifact 过期 GC | `5quan/dsh-ctrl` | 🚧 PR `#14` 待合入（`#12`） |
+| **第 1、5（白名单）、8（过期 GC）** | 检索提示词分工、Worker/Reviewer 工具白名单、Artifact 过期 GC | `5quan/dsh-ctrl` | ✅ 已合入（`#12` / PR `#14`） |
 | **第 2、3、4 项** | `USAGE_GUIDANCE` 路由精简、工具暴露收敛、`work/chat` 模式与 `archived` | `5quan/dsh-memory` | ✅ 已合入（`#9` / PR `#15`） |
-| **第 7 项、第 8 项（遗忘联动）** | 日内重型换 Part 实体/避坑卡预热、`memory_forget` 联动清理孤儿 `art-*.txt` | `5quan/dsh-ctrl` | 📋 已建 Issue [`#15`](https://github.com/5quan/dsh-ctrl/issues/15) |
+| **第 7 项、第 8 项（遗忘联动）** | 日内重型换 Part 实体/避坑卡预热、`memory_forget` 联动清理孤儿 `art-*.txt` | `5quan/dsh-ctrl` | ✅ 已合入（[`#15`](https://github.com/5quan/dsh-ctrl/issues/15)） |
