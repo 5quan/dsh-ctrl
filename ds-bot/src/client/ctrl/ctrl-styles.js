@@ -55,4 +55,8 @@ export const CTRL_CSS = `
 .bt-ctrl-ok{font-size:12px;color:var(--bt-green)}
 .bt-ctrl-row-badge{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--bt-accent-soft);color:var(--bt-accent);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
 .bt-ctrl-ticket-glyph{display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-accent-soft);color:var(--bt-accent);font-size:12px;font-weight:600}
+.bt-ctrl-models-select{min-width:190px;max-width:260px}
+.bt-ctrl-models-dir-row{align-items:flex-start}
+.bt-ctrl-models-note{margin-top:6px;width:100%;font-size:12px}
+.bt-ctrl-models-footer{justify-content:space-between}
 `
