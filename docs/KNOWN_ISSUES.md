@@ -42,7 +42,14 @@
 
 ## 4. Windows 本地 `bot-dev` 中 Worker 调用 `pwsh` 返回 `3221225794`（`0xC0000142`）
 
-- **所属层级**：Windows DSH 运行时 / 子进程初始化环境
-- **现象**：2026-12-01 与 2026-12-05 本地 `bot-dev` 实机 E2E 期间，多次让 Worker 调用 `pwsh` 执行命令均直接返回退出码 `3221225794`（Windows `STATUS_DLL_INIT_FAILED` / `0xC0000142`），而内置文件工具（`read` / `write` 等）工作正常。
-- **影响范围**：依赖 `pwsh` 执行终端命令或本地脚本的 Worker 任务与命令类自动验收在当前 Windows 宿主环境下会失败；纯文件操作与独立评审（Reviewer）不受影响。
-- **当前状态**：待排查（可在后续需要运行命令型 Worker 时专题定位 DSH 拉起 `pwsh` 子进程的环境/句柄限制）。
+- **所属层级**：Windows 宿主桌面环境（MIC 完整性标签）× DSH Windows ACL 沙箱运行时（`@deepseek-ai/dsh-sandbox-windows-acl` + `@deepseek-ai/dsh-win32-process`）
+- **现象**：2026-12-01 与 2026-12-05 本地 `bot-dev` 实机 E2E 期间，多次让 Worker 调用 `pwsh` 执行命令均直接返回退出码 `3221225794`（`STATUS_DLL_INIT_FAILED` / `0xC0000142`），而内置文件工具（`read` / `write` 等）工作正常。
+- **根因（2026-12-06 实机调试已证伪/证实）**：
+  1. DSH Windows 沙箱通过 `CreateRestrictedToken`（`WRITE_RESTRICTED`）并将子进程 Token 完整性降至 **Low（`S-1-16-4096`）**，同时 `spawnPipedProcess` 传入 `STARTUPINFOW.lpDesktop = null` 继承父进程桌面。
+  2. 当 `dsh --profile bot-dev web` 从代理/无头执行桌面（如 `WinSta0\exebox-*`）拉起时，该桌面**没有 Low Mandatory Label**（默认 Medium `NO_WRITE_UP`）。所有在初始化阶段加载 `user32.dll` → `imm32.dll` 的 Low 完整性子进程（`pwsh.exe`、`powershell.exe`、`node.exe`、`whoami.exe`）都会被 Windows MIC 拒绝访问桌面，导致 `DllMain` 失败并退出 `0xC0000142`；而纯控制台 `cmd.exe`（不加载 `user32.dll`）及进程内文件工具不受影响。
+  3. **实机验证对照**：在完全相同的 `WRITE_RESTRICTED` + Low Token 下，`lpDesktop = null`（继承 `exebox-*`）返回 `0xC0000142`，而指定用户交互桌面 `WinSta0\Default`（携带 `S:(ML;;NW;;;LW)`）可正常执行 `pwsh.exe`（精确返回脚本退出码）。
+  4. **补充说明（`workspace-write` 权限前提）**：在 `workspace-write` 模式下，`@deepseek-ai/dsh-sandbox-windows-acl` 的 `grantWrite`（`SetNamedSecurityInfoW`）需要当前用户对工作区目录拥有 `WRITE_OWNER` / 完全控制 `(F)` 权限以写入 SACL Low 标签；若目录仅有 `Authenticated Users:(M)`，则会报 `SetNamedSecurityInfoW failed (Win32 5)` 并以 `127` 退出（可交由 DSH 内置 `diagnose-windows-sandbox-acl` 技能修复）。
+- **规避与操作规范**：
+  - 严禁修改 `node_modules/@deepseek-ai/dsh` 源码；
+  - 启动本地 `bot-dev` 或 `#19` 家机常驻服务时，**必须从普通交互式桌面终端（`WinSta0\Default`）或交互登录态计划任务启动**，避免在无头代理桌面（`exebox-*`）或无交互桌面的 Session-0 服务中启动需要执行 `pwsh` 的 DSH 实例。
+- **当前状态**：已定位根因（属宿主桌面环境与 DSH Windows 沙箱交互边界，无需改动 DSH 核心源码）。

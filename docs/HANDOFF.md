@@ -74,7 +74,7 @@
 
 ## 4. 已知环境现象与现场备注
 
-1. **Windows `pwsh` 工具退出码 `3221225794`（`0xC0000142`）**：在本地 `bot-dev` 中让 Worker 调 `pwsh` 多次出现 Windows DLL/进程初始化失败，但内置文件工具（`read`/`write` 等）完全正常；若后续需要跑命令型 Worker，需优先排查此问题（详见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 第 4 节）。
+1. **Windows `pwsh` 工具退出码 `3221225794`（`0xC0000142`）**：已定位根因（详见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 第 4 节）。DSH Windows 沙箱将子进程降至 Low 完整性且继承父桌面；若在无头代理桌面（`WinSta0\exebox-*`，缺少 `S:(ML;;NW;;;LW)`）中启动 `dsh`，`pwsh` 加载 `user32.dll`/`imm32.dll` 会被 MIC 拒绝。**启动 `bot-dev` 或 `#19` 家机常驻实例时，请从普通交互桌面终端（`WinSta0\Default`）运行**即可恢复正常。
 2. **窄屏 UI 细节**：约 `601x790` 窄视口展开左侧栏时，主聊天区左侧边缘略被遮挡；收起侧栏或桌面 `1280x860` 显示正常。
 3. **测试现场遗留**：本机 `bot-dev` 侧栏「待我处理」里保留了 2 条 12-01 复测生成的待审记忆缓冲，留待用户自行确认或删除，勿擅自清空。
 
