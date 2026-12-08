@@ -66,7 +66,7 @@
   ```
 - **启动本地双插件联调（`bot-dev`）**：
   ```powershell
-  dsh --profile bot-dev web --port 3085
+  dsh --profile bot-dev --port 3085
   ```
   启动后从标准输出获取带一次性 token 的访问链接（`http://127.0.0.1:3085/?token=...`），**切勿把 token 输出到文档、Issue 或聊天记录中**。
 
