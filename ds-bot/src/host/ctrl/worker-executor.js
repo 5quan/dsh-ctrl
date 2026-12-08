@@ -13,6 +13,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { splitRef } from '../text.js'
 import { output } from '../tools.js'
+import { MODEL_DIRECTIONS, isQuotaOrRateLimitError } from './model-routing.js'
 import { TERMINAL_TICKET_STATUSES } from './tickets.js'
 
 export const WORKER_REPORT_STATUSES = ['progress', 'waiting_user', 'review', 'blocked', 'failed']
@@ -521,8 +522,22 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     } catch {}
   }
 
-  async function resolveModelSelection(requestedModel, ownerBot) {
-    let ref = typeof requestedModel === 'string' && requestedModel.trim() !== '' ? requestedModel.trim() : undefined
+  async function resolveModelSelection({ requestedModel, profile, kind = 'worker', ownerBot, fallbackModel } = {}) {
+    const cleanStr = value => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+    let ref = cleanStr(requestedModel)
+    const ctrlModels = rt.ctrlModels?.getCtrlModels?.()
+
+    if (ref === undefined) {
+      if (kind === 'reviewer') {
+        ref = cleanStr(ctrlModels?.directions?.reviewer?.model)
+          ?? cleanStr(ctrlModels?.reviewerDefault)
+          ?? cleanStr(fallbackModel)
+      } else {
+        const dirRef = profile ? rt.ctrlModels?.resolveDirectionModel?.(profile) : undefined
+        ref = cleanStr(dirRef) ?? cleanStr(ctrlModels?.workerDefault)
+      }
+    }
+
     if (ref === undefined && ownerBot !== undefined) {
       try {
         ref = await rt.desiredModel?.(ownerBot)
@@ -542,7 +557,10 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
         effort = undefined
       }
     }
-    return { ...route, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+    return {
+      ref,
+      selection: { ...route, ...(effort === undefined ? {} : { reasoningEffort: effort }) },
+    }
   }
 
   async function applyWorkerModel(workerAgent, sessionId, route) {
@@ -779,6 +797,8 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     ownerBot,
     workDir,
     requestedModel,
+    profile,
+    fallbackModel,
     title,
     promptText,
     sourceKind,
@@ -839,8 +859,14 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       workerState.agent = workerAgent
 
       stampSubagentOriginIfMutable(workerAgent)
-      const route = await resolveModelSelection(requestedModel, ownerBot)
-      await applyWorkerModel(workerAgent, actualSessionId, route)
+      const resolvedModel = await resolveModelSelection({
+        requestedModel,
+        profile,
+        kind,
+        ownerBot,
+        fallbackModel,
+      })
+      await applyWorkerModel(workerAgent, actualSessionId, resolvedModel?.selection)
       if (ownerBot && typeof rt.applyPermission === 'function') {
         try {
           await rt.applyPermission(ownerBot, actualSessionId)
@@ -870,11 +896,11 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       }))
 
       await waitForWorkerIdle(workerAgent)
-      return { workerState, actualSessionId, dir }
+      return { workerState, actualSessionId, dir, resolvedModelRef: resolvedModel?.ref ?? '' }
     } catch (error) {
       if (!started) throw error
       workerState.turnError = workerState.turnError || (error?.message ?? String(error))
-      return { workerState, actualSessionId, dir }
+      return { workerState, actualSessionId, dir, resolvedModelRef: '' }
     } finally {
       workerState.agent = null
       try { rt.cancelApprovals?.(actualSessionId) } catch {}
@@ -889,6 +915,64 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
         await archiveWorkerSession(actualSessionId)
       }
     }
+  }
+
+  async function runWithQuotaFallback(runArgs) {
+    let primary
+    let primaryPreStartError = null
+    try {
+      primary = await runIsolatedSession(runArgs)
+    } catch (error) {
+      if (!isQuotaOrRateLimitError(error?.message ?? String(error))) {
+        throw error
+      }
+      primaryPreStartError = error
+    }
+
+    const shouldFallback = primaryPreStartError !== null || (
+      !primary.workerState.report
+      && !primary.workerState.circuitBreak
+      && !primary.workerState.mandateViolation
+      && isQuotaOrRateLimitError(primary.workerState.turnError)
+    )
+    if (!shouldFallback) return primary
+
+    const fallbackRef = rt.ctrlModels?.getCtrlModels?.()?.fallback
+    if (!fallbackRef || (primary?.resolvedModelRef && fallbackRef === primary.resolvedModelRef)) {
+      if (primaryPreStartError) throw primaryPreStartError
+      return primary
+    }
+
+    rt.warn?.(
+      'ds-bot: %s for %s hit quota/rate limit (%s); retrying once with fallback %s',
+      runArgs.kind,
+      runArgs.ticket?.id ?? 'unknown',
+      primaryPreStartError?.message ?? primary?.workerState?.turnError ?? '429',
+      fallbackRef,
+    )
+
+    const fallbackRun = await runIsolatedSession({
+      ...runArgs,
+      requestedSessionId: `${runArgs.requestedSessionId}-fb`,
+      requestedModel: fallbackRef,
+      profile: undefined,
+      fallbackModel: undefined,
+    })
+
+    if (primary) {
+      fallbackRun.workerState.stepCount += primary.workerState.stepCount
+      fallbackRun.workerState.tokenUsage += primary.workerState.tokenUsage
+      if (primary.workerState.progressReports.length > 0) {
+        fallbackRun.workerState.progressReports = [
+          ...primary.workerState.progressReports,
+          ...fallbackRun.workerState.progressReports,
+        ]
+      }
+      if (!fallbackRun.workerState.report && fallbackRun.workerState.turnError) {
+        fallbackRun.workerState.turnError = `${fallbackRun.workerState.turnError} (after fallback to ${fallbackRef})`
+      }
+    }
+    return fallbackRun
   }
 
   async function submitRetrospectiveIfRequested(ticket, report, ownerIsPrivate) {
@@ -1176,6 +1260,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       ...(effect.payload?.requestedByBotId ? { requestedByBotId: effect.payload.requestedByBotId } : {}),
       ...(effect.payload?.workDir ? { workDir: effect.payload.workDir } : {}),
       ...(effect.payload?.model ? { model: effect.payload.model } : {}),
+      ...(effect.payload?.profile ? { profile: effect.payload.profile } : {}),
       ...(Array.isArray(effect.payload?.checks) ? { checks: effect.payload.checks } : {}),
     }
 
@@ -1216,14 +1301,15 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
 
     // Layer 2: optional clean independent reviewer session.
     if (spec.independentReview) {
-      const reviewRun = await runIsolatedSession({
+      const reviewRun = await runWithQuotaFallback({
         kind: 'reviewer',
         requestedSessionId: `reviewer-${latestTicket.id}-${assignment.id}`,
         ticket: latestTicket,
         assignment,
         ownerBot,
         workDir: dir,
-        requestedModel: effect.payload?.model,
+        requestedModel: undefined,
+        fallbackModel: effect.payload?.model,
         title: `Review · ${latestTicket.id} ${latestTicket.title.slice(0, 36)}`,
         promptText: assembleReviewerPrompt({
           ticket: latestTicket,
@@ -1393,7 +1479,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       recoveryNote,
     })
 
-    const { workerState, dir } = await runIsolatedSession({
+    const { workerState, dir } = await runWithQuotaFallback({
       kind: 'worker',
       requestedSessionId: `worker-${ticket.id}-${assignment.id}`,
       ticket,
@@ -1401,15 +1487,23 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       ownerBot,
       workDir: effect.payload?.workDir,
       requestedModel: effect.payload?.model,
+      profile: effect.payload?.profile,
       title: `Worker · ${ticket.id} ${ticket.title.slice(0, 40)}`,
       promptText,
       sourceKind: WORKER_SOURCE_KIND,
       onReady: ({ workerState: stateRef, actualSessionId }) => {
-        store.startAssignment(assignment.id, { workerSessionId: actualSessionId, now: Date.now() })
-        if (ticket.status === 'open' || ticket.status === 'blocked' || ticket.status === 'waiting_user') {
-          const updated = store.update(ticket.id, { status: 'in_progress', blockers: '' })
+        const currentAsg = store.getAssignment(assignment.id)
+        if (currentAsg?.status === 'pending') {
+          store.startAssignment(assignment.id, { workerSessionId: actualSessionId, now: Date.now() })
+        }
+        const latestTicket = store.get(ticket.id) ?? ticket
+        if (latestTicket.status === 'open' || latestTicket.status === 'blocked' || latestTicket.status === 'waiting_user') {
+          const updated = store.update(latestTicket.id, { status: 'in_progress', blockers: '' })
           stateRef.ticket = updated
           stateRef.mandate = updated.mandate
+        } else {
+          stateRef.ticket = latestTicket
+          stateRef.mandate = latestTicket.mandate
         }
       },
     })
@@ -1606,7 +1700,9 @@ export function install(rt) {
       prompt: { type: 'string', description: 'Concrete assignment instructions for this Worker run.' },
       priority: { type: 'string', enum: ['normal', 'human'], description: 'Queue priority: "normal" (default) or "human" (uses +1 human reserve slot).' },
       work_dir: { type: 'string', description: 'Optional full path to override working directory for this run.' },
-      model: { type: 'string', description: 'Optional provider/model ref to run this Worker on.' },
+      model: { type: 'string', description: 'Optional provider/model ref to run this Worker on (highest priority).' },
+      profile: { type: 'string', enum: MODEL_DIRECTIONS, description: `Optional task direction for recommended model selection (${MODEL_DIRECTIONS.join(', ')}).` },
+      direction: { type: 'string', enum: MODEL_DIRECTIONS, description: 'Alias for profile (task direction for recommended model selection).' },
       idempotency_key: { type: 'string', description: 'Optional deduplication key so repeated dispatch calls return the existing assignment.' },
       expected_revision: { type: 'integer', description: 'Optional optimistic lock revision check before dispatching.' },
     },
@@ -1665,6 +1761,13 @@ export function install(rt) {
         }
       }
 
+      const rawProfile = typeof args.profile === 'string' && args.profile.trim() !== ''
+        ? args.profile.trim().toLowerCase()
+        : (typeof args.direction === 'string' && args.direction.trim() !== '' ? args.direction.trim().toLowerCase() : '')
+      if (rawProfile && !MODEL_DIRECTIONS.includes(rawProfile)) {
+        return `Invalid direction "${rawProfile}". Valid directions: ${MODEL_DIRECTIONS.join(', ')}.`
+      }
+
       try {
         const res = rt.ticketQueue.submitAssignment({
           ticketId: ticket.id,
@@ -1677,6 +1780,7 @@ export function install(rt) {
             requestedByBotId: caller.id,
             ...(workDir ? { workDir } : {}),
             ...(resolvedModel ? { model: resolvedModel } : {}),
+            ...(rawProfile ? { profile: rawProfile } : {}),
           },
         })
         if (res.deduplicated) {

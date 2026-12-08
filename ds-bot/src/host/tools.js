@@ -460,12 +460,14 @@ export function install(rt) {
       const fallback = rt.defaultRef()
       // Only catalog entries that already carry `reasoning` (models a Bot runs on)
       // show levels; asking every model for its levels would take a call each.
-      return models.map((entry) => {
+      const listText = models.map((entry) => {
         const levels = entry.reasoning?.efforts?.map(effort => effort.id) ?? []
         const thinking = levels.length > 0 ? `, thinking: ${levels.join(', ')}${entry.reasoning.defaultEffort === undefined ? '' : ` (default: ${entry.reasoning.defaultEffort})`}` : ''
         const local = rt.isLocalAgentRef?.(entry.ref) === true ? `, runs on the local agent ${entry.providerName}` : ''
         return `- ${entry.ref}${entry.name !== entry.id ? ` (${entry.name})` : ''}${local}${entry.input?.includes('image') ? ', reads images' : ''}${entry.ref === fallback ? ', default' : ''}${thinking}`
       }).join('\n')
+      const recommendations = rt.ctrlModels?.formatModelRecommendations?.() ?? ''
+      return recommendations ? `${listText}\n${recommendations}` : listText
     },
   }))
 

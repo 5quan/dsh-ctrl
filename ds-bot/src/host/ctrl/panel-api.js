@@ -443,6 +443,39 @@ export function install(rt) {
           tickets: [],
           totals: { total: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0, steps: 0, ticketCount: 0, assignmentCount: 0 },
         })
+      case 'models-get': {
+        const rawCatalog = typeof rt.catalog === 'function' ? await rt.catalog({ fresh: true }) : []
+        const models = Array.isArray(rawCatalog)
+          ? rawCatalog.map(entry => ({
+            ref: String(entry.ref ?? ''),
+            id: String(entry.id ?? ''),
+            name: String(entry.name ?? entry.id ?? ''),
+            provider: String(entry.provider ?? ''),
+            providerName: String(entry.providerName ?? entry.provider ?? ''),
+          })).filter(entry => entry.ref !== '')
+          : []
+        return {
+          config: rt.ctrlModels?.getCtrlModels?.() ?? {
+            workerDefault: '',
+            reviewerDefault: '',
+            fallback: '',
+            directions: {},
+          },
+          directions: rt.ctrlModels?.directions ?? [],
+          models,
+        }
+      }
+      case 'models-set': {
+        if (!rt.ctrlModels?.setCtrlModels) {
+          throw notFound('ctrlModels service is not available.')
+        }
+        const saved = await rt.ctrlModels.setCtrlModels(body)
+        return {
+          ok: true,
+          config: saved,
+          directions: rt.ctrlModels.directions,
+        }
+      }
       default:
         throw notFound(`Unknown endpoint ctrl-${name}`)
     }
