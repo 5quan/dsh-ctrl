@@ -141,6 +141,18 @@ function collectAttentionTickets(rt, now = Date.now()) {
   }
 }
 
+/**
+ * Derive a user-facing workflow stage for a ticket without exposing Session/Part internals.
+ */
+export function deriveWorkflowStage(ticket, activeWorker = null, pendingApproval = null) {
+  if (pendingApproval) return 'waiting_approval'
+  if (activeWorker?.role === 'reviewer' || ticket?.status === 'review') return 'reviewing'
+  if (activeWorker || ticket?.status === 'in_progress') return 'worker_running'
+  if (ticket?.status === 'waiting_user') return 'waiting_user'
+  if (ticket?.status === 'blocked') return 'blocked'
+  return 'queued'
+}
+
 export function install(rt) {
   function ctrlInboxSummary() {
     const approvals = Array.isArray(rt.approvalsView?.()) ? rt.approvalsView() : []
@@ -423,6 +435,192 @@ export function install(rt) {
     }
   }
 
+  function mapApprovalSummary(entry) {
+    return {
+      id: entry.id,
+      sessionId: entry.sessionId ?? '',
+      botId: entry.botId ?? '',
+      botName: rt.botOf?.(entry.botId)?.name ?? entry.botId ?? '',
+      worker: entry.worker === true,
+      ticketId: entry.ticketId ?? '',
+      assignmentId: entry.assignmentId ?? '',
+      tool: entry.tool ?? '',
+      reason: entry.reason ?? '',
+      detail: entry.detail ?? {},
+      at: entry.at ?? 0,
+    }
+  }
+
+  function mapAssignmentSnapshot(assignment, now) {
+    if (!assignment) return null
+    const startedAt = assignment.startedAt ?? assignment.createdAt ?? null
+    const endedAt = assignment.endedAt ?? null
+    const elapsedMs = startedAt ? Math.max(0, (endedAt || now) - startedAt) : 0
+    return {
+      id: assignment.id,
+      status: assignment.status,
+      role: assignment.triggerKind === 'review' ? 'reviewer' : 'worker',
+      startedAt,
+      finishedAt: endedAt,
+      elapsedMs,
+      stepCount: assignment.stepCount ?? 0,
+      tokenUsage: assignment.tokenUsage ?? 0,
+      reportStatus: assignment.reportStatus ?? '',
+      summary: assignment.reportSummary ?? '',
+      artifacts: Array.isArray(assignment.reportArtifacts) ? assignment.reportArtifacts : [],
+      error: assignment.error ?? '',
+    }
+  }
+
+  function buildWorkflowItem(ticket, latestByTicket, activeByTicket, approvalByTicket, now) {
+    const activeWorker = activeByTicket.get(ticket.id) ?? null
+    const pendingApproval = approvalByTicket.get(ticket.id) ?? null
+    const latestRaw = latestByTicket.get(ticket.id) ?? null
+    const latestAssignment = mapAssignmentSnapshot(latestRaw, now)
+    const stage = deriveWorkflowStage(ticket, activeWorker, pendingApproval)
+    const ownerBot = ticket.ownerBotId ? rt.botOf?.(ticket.ownerBotId) : undefined
+    const startedAt = activeWorker?.startedAt ?? latestAssignment?.startedAt ?? ticket.createdAt ?? now
+    const endedAt = (ticket.status === 'done' || ticket.status === 'failed' || ticket.status === 'cancelled')
+      ? (latestAssignment?.finishedAt ?? ticket.updatedAt ?? now)
+      : null
+    const elapsedMs = Math.max(0, (endedAt || now) - startedAt)
+
+    return {
+      id: ticket.id,
+      title: ticket.title,
+      status: ticket.status,
+      stage,
+      ownerBotId: ticket.ownerBotId ?? '',
+      ownerBotName: ownerBot?.name ?? ticket.ownerBotId ?? '',
+      mandate: ticket.mandate ?? 'default',
+      direction: ticket.direction ?? '',
+      deadline: ticket.deadline ?? null,
+      nextStep: ticket.nextStep ?? '',
+      waitingOn: ticket.waitingOn ?? '',
+      blockers: ticket.blockers ?? '',
+      revision: ticket.revision ?? 1,
+      startedAt,
+      updatedAt: ticket.updatedAt ?? 0,
+      elapsedMs,
+      model: activeWorker?.model ?? '',
+      activeRole: activeWorker?.role ?? (latestAssignment?.role ?? ''),
+      tokenUsage: latestAssignment?.tokenUsage ?? 0,
+      latestAssignment,
+      pendingApproval: pendingApproval ? mapApprovalSummary(pendingApproval) : null,
+    }
+  }
+
+  function collectWorkflows(now = Date.now()) {
+    const rawApprovals = Array.isArray(rt.approvalsView?.()) ? rt.approvalsView() : []
+    const buffer = collectPendingBuffer(rt)
+    if (!rt.hasTicketStore?.()) {
+      return {
+        activeCount: 0,
+        runningCount: 0,
+        waitingCount: 0,
+        workflows: [],
+        recentCompleted: [],
+        approvals: rawApprovals.map(mapApprovalSummary),
+        memoryPending: buffer.pending,
+        generatedAt: now,
+      }
+    }
+
+    try {
+      const store = rt.openTicketStore()
+      const activeTickets = store.list({ activeOnly: true, limit: 50 })
+      const allRecent = store.list({ activeOnly: false, limit: 40 })
+      const recentCompletedRaw = allRecent
+        .filter(t => t.status === 'done' || t.status === 'failed' || t.status === 'cancelled')
+        .slice(0, 10)
+      const assignments = store.listAssignments({ limit: 100 })
+      const latestByTicket = new Map()
+      for (const a of assignments) {
+        if (!latestByTicket.has(a.ticketId)) latestByTicket.set(a.ticketId, a)
+      }
+
+      const activeWorkers = Array.isArray(rt.workerExecutor?.listActiveWorkers?.())
+        ? rt.workerExecutor.listActiveWorkers()
+        : []
+      const activeByTicket = new Map()
+      for (const w of activeWorkers) {
+        if (w?.ticketId && !activeByTicket.has(w.ticketId)) activeByTicket.set(w.ticketId, w)
+      }
+
+      const approvalByTicket = new Map()
+      for (const ap of rawApprovals) {
+        if (ap?.ticketId && !approvalByTicket.has(ap.ticketId)) approvalByTicket.set(ap.ticketId, ap)
+      }
+
+      const workflows = activeTickets.map(t => buildWorkflowItem(t, latestByTicket, activeByTicket, approvalByTicket, now))
+      const stageRank = {
+        waiting_approval: 0,
+        waiting_user: 1,
+        reviewing: 2,
+        worker_running: 3,
+        blocked: 4,
+        queued: 5,
+      }
+      workflows.sort((a, b) => {
+        const ra = stageRank[a.stage] ?? 9
+        const rb = stageRank[b.stage] ?? 9
+        if (ra !== rb) return ra - rb
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+      })
+
+      const recentCompleted = recentCompletedRaw.map(t => buildWorkflowItem(t, latestByTicket, activeByTicket, approvalByTicket, now))
+      const runningCount = workflows.filter(w => w.stage === 'worker_running' || w.stage === 'reviewing').length
+      const waitingCount = workflows.filter(w => w.stage === 'waiting_approval' || w.stage === 'waiting_user' || w.stage === 'blocked').length
+
+      return {
+        activeCount: workflows.length,
+        runningCount,
+        waitingCount,
+        workflows,
+        recentCompleted,
+        approvals: rawApprovals.map(mapApprovalSummary),
+        memoryPending: buffer.pending,
+        generatedAt: now,
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: collectWorkflows failed: %s', error?.message ?? error)
+      return {
+        activeCount: 0,
+        runningCount: 0,
+        waitingCount: 0,
+        workflows: [],
+        recentCompleted: [],
+        approvals: rawApprovals.map(mapApprovalSummary),
+        memoryPending: buffer.pending,
+        generatedAt: now,
+      }
+    }
+  }
+
+  function ctrlWorkflowsSummary(now = Date.now()) {
+    const snapshot = collectWorkflows(now)
+    return {
+      activeCount: snapshot.activeCount,
+      runningCount: snapshot.runningCount,
+      waitingCount: snapshot.waitingCount,
+      items: snapshot.workflows.slice(0, 6).map(w => ({
+        id: w.id,
+        title: w.title,
+        stage: w.stage,
+        status: w.status,
+        ownerBotId: w.ownerBotId,
+        ownerBotName: w.ownerBotName,
+        elapsedMs: w.elapsedMs,
+        model: w.model,
+        tokenUsage: w.tokenUsage,
+        nextStep: w.nextStep,
+        waitingOn: w.waitingOn,
+      })),
+      approvals: snapshot.approvals.slice(0, 2),
+      memoryPending: snapshot.memoryPending.slice(0, 2),
+    }
+  }
+
   async function ctrlEndpoint(name, body = {}) {
     switch (name) {
       case 'memory-overview':
@@ -435,6 +633,8 @@ export function install(rt) {
         return await memoryConfirm(body)
       case 'inbox':
         return collectInbox()
+      case 'workflows':
+        return collectWorkflows()
       case 'ticket-usage':
         return await (rt.usageTicketSummary?.({
           ticketId: typeof body.ticketId === 'string' ? body.ticketId.trim() || undefined : undefined,
@@ -483,6 +683,7 @@ export function install(rt) {
 
   Object.assign(rt, {
     ctrlInboxSummary,
+    ctrlWorkflowsSummary,
     ticketUsageMap,
     ctrlEndpoint,
   })

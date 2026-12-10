@@ -817,6 +817,8 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       mandate: ticket.mandate,
       ticket,
       workDir: dir,
+      startedAt: Date.now(),
+      modelRef: '',
       stepCount: 0,
       tokenUsage: 0,
       usageByCall: new Map(),
@@ -866,6 +868,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
         ownerBot,
         fallbackModel,
       })
+      workerState.modelRef = resolvedModel?.ref ?? ''
       await applyWorkerModel(workerAgent, actualSessionId, resolvedModel?.selection)
       if (ownerBot && typeof rt.applyPermission === 'function') {
         try {
@@ -1667,6 +1670,15 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     notifyChief,
     runMachineChecks,
     activeWorkerCount: () => activeWorkers.size,
+    listActiveWorkers: () => [...activeWorkers.values()].map(w => ({
+      sessionId: w.sessionId,
+      ticketId: w.ticketId,
+      assignmentId: w.assignmentId,
+      ownerBotId: w.ownerBotId,
+      role: w.kind,
+      startedAt: w.startedAt,
+      model: w.modelRef ?? '',
+    })),
   }
 }
 
