@@ -24,6 +24,9 @@ const DELEGATION_TOOLS = ['subagent', 'subagent_fork', 'subagent_codex', 'subage
 // scope, so each group is masked on its own.
 const HIDDEN_TOOL_GROUPS = [[BLOCKING_QUESTION_TOOL, ...GOAL_TOOLS], DELEGATION_TOOLS]
 const HIDDEN_TOOLS = HIDDEN_TOOL_GROUPS.flat()
+// Public Main Bots already receive `ctrl_briefing` as the unified morning briefing &
+// commitment radar entrypoint; hide peer `memory_briefing` so they never guess between two gates.
+const CHIEF_HIDDEN_MEMORY_TOOLS = ['memory_briefing']
 // The guidance DSH writes into the prompt for the hidden tools. Agent Teams makes
 // every root Session a Team Lead and tells it to spawn teammates in `team:policy`;
 // its `team:identity` context is required, so DSH puts it back after any filter.
@@ -896,15 +899,20 @@ export function install(rt) {
   // refuses calls. The assembly filter goes on every Bot Session whether or not
   // the tools are served yet: subagent's own agent/created listener can run
   // after this one.
+  const isPublicMainBot = botId => botId !== undefined && rt.isMain(botId) && rt.botOf(botId)?.private !== true
+
   const filterBotAssembly = (agent, held) => {
     if (held.filtered === true || typeof agent.ctx?.on !== 'function') return
     const dispose = agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
       const assembled = await next()
+      const dropNames = isPublicMainBot(rt.selfOf(agent.session?.id))
+        ? new Set([...HIDDEN_TOOLS, ...CHIEF_HIDDEN_MEMORY_TOOLS])
+        : new Set(HIDDEN_TOOLS)
       // DSH 0.2.2 adds the tool list after this waterfall (#814), so only an
       // older assembly still carries tools to drop here.
       return {
         ...assembled,
-        ...Array.isArray(assembled.tools) ? { tools: assembled.tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)) } : {},
+        ...Array.isArray(assembled.tools) ? { tools: assembled.tools.filter(tool => !dropNames.has(tool.name)) } : {},
         sections: assembled.sections.filter(section => !HIDDEN_SECTIONS.has(section.name)),
       }
     })
@@ -959,10 +967,26 @@ export function install(rt) {
       } catch { /* a scoped name cannot be restricted; connectors are global */ }
     }
   }
+  const maskChiefMemoryTools = (agent, held) => {
+    if (held.chiefMemoryMasked === true || typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
+    const botId = rt.selfOf(agent.session?.id)
+    if (!isPublicMainBot(botId)) return
+    const served = new Set(ctx.tools.schemas(agent).map(schema => schema.name))
+    const deny = CHIEF_HIDDEN_MEMORY_TOOLS.filter(name => served.has(name))
+    if (deny.length === 0) return
+    held.chiefMemoryMasked = true
+    for (const name of deny) {
+      try {
+        const lift = agent.ctx.tools.restrict({ deny: [name] })
+        if (typeof lift === 'function') held.disposers.push(lift)
+      } catch { /* ignored if owned directly in agent scope */ }
+    }
+  }
   const reapplyToolMasks = () => {
     for (const held of scoped.values()) {
       if (held.agent === undefined) continue
       try { maskConnectorTools(held.agent, held) } catch (error) { rt.warn('ds-bot: connector mask failed: %s', error) }
+      try { maskChiefMemoryTools(held.agent, held) } catch (error) { rt.warn('ds-bot: chief memory mask failed: %s', error) }
     }
   }
 
@@ -1019,6 +1043,7 @@ export function install(rt) {
       maskHiddenTools(agent, held, new Set(ctx.tools.schemas(agent).map(schema => schema.name)))
     }
     maskConnectorTools(agent, held)
+    maskChiefMemoryTools(agent, held)
   }
   ctx.on('tools/change', () => reapplyToolMasks())
   // A new Bot, part, or group Session gets its Agent before ds-bot records it, so the

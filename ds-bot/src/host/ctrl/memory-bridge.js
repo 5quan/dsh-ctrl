@@ -295,6 +295,43 @@ export function install(rt) {
     }
   })
 
+  function listCommitments(options = {}) {
+    const svc = getService()
+    if (typeof svc?.listCommitments !== 'function') return []
+    try {
+      return svc.listCommitments(options)
+    } catch (error) {
+      rt.warn?.('ds-bot: dshMemory.listCommitments failed: %s', error?.message ?? error)
+      return []
+    }
+  }
+
+  function upsertCommitment(input = {}) {
+    const svc = getService()
+    if (typeof svc?.upsertCommitment !== 'function') {
+      return { ok: false, reason: 'MEMORY_UNAVAILABLE' }
+    }
+    try {
+      return svc.upsertCommitment(input)
+    } catch (error) {
+      rt.warn?.('ds-bot: dshMemory.upsertCommitment failed: %s', error?.message ?? error)
+      return { ok: false, reason: error?.message ?? String(error) }
+    }
+  }
+
+  function updateCommitmentStatus(ids, status, options = {}) {
+    const svc = getService()
+    if (typeof svc?.updateCommitmentStatus !== 'function') {
+      return { updated: [], notFound: Array.isArray(ids) ? [...ids] : [] }
+    }
+    try {
+      return svc.updateCommitmentStatus(ids, status, options)
+    } catch (error) {
+      rt.warn?.('ds-bot: dshMemory.updateCommitmentStatus failed: %s', error?.message ?? error)
+      return { updated: [], notFound: Array.isArray(ids) ? [...ids] : [] }
+    }
+  }
+
   rt.handoffMemoryWarmup = buildHandoffMemoryWarmup
   rt.memoryBridge = {
     getService,
@@ -303,6 +340,9 @@ export function install(rt) {
     getMorningBriefing,
     markBriefingDelivered,
     confirmBufferItems,
+    listCommitments,
+    upsertCommitment,
+    updateCommitmentStatus,
     matchEntities,
     matchLessons,
     submitBufferCandidate,

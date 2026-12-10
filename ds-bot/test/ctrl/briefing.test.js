@@ -21,22 +21,30 @@ const TEAM = {
   questions: {},
 }
 
-function createFakeMemory({ date = '2026-11-24', pending = [], highlights = null } = {}) {
+function createFakeMemory({
+  date = '2026-11-24',
+  pending = [],
+  highlights = null,
+  diffDays = 1,
+  rolloverAlerts = [],
+} = {}) {
   let deliveredDate = null
   const confirmCalls = []
   const markCalls = []
+  const commitments = []
   const service = {
     getCurrentLogicalDate: () => date,
     getMorningBriefing: () => {
-      const hasContent = Boolean((highlights && highlights.hasContent) || pending.length > 0)
+      const hasContent = Boolean((highlights && highlights.hasContent) || pending.length > 0 || rolloverAlerts.length > 0)
       return {
         date,
         scope: 'default',
         hasContent,
         alreadyDelivered: deliveredDate === date,
         yesterday: highlights
-          ? { date: '2026-11-23', path: 'journals/2026-11-23.md', highlights }
+          ? { date: '2026-11-23', diffDays, path: 'journals/2026-11-23.md', highlights }
           : null,
+        rolloverAlerts,
         buffer: {
           pending,
           approved: [],
@@ -61,8 +69,32 @@ function createFakeMemory({ date = '2026-11-24', pending = [], highlights = null
         settlement: opts.settleNow ? { profile: { committed: opts.approveIds ?? [] } } : null,
       }
     },
+    listCommitments: () => commitments.filter(c => c.status === 'open'),
+    upsertCommitment: (input = {}) => {
+      const item = {
+        id: `cmt_${commitments.length + 1}`,
+        owner: input.owner ?? 'user',
+        summary: input.summary ?? '',
+        dueDate: input.dueDate ?? null,
+        urgency: 'open',
+        status: 'open',
+      }
+      commitments.push(item)
+      return { ok: true, item, duplicate: false }
+    },
+    updateCommitmentStatus: (ids = [], status = 'done') => {
+      const updated = []
+      const notFound = []
+      for (const id of ids) {
+        const hit = commitments.find(c => c.id === id)
+        if (!hit) { notFound.push(id); continue }
+        hit.status = status
+        updated.push(id)
+      }
+      return { updated, notFound }
+    },
   }
-  return { service, confirmCalls, markCalls, isDelivered: () => deliveredDate === date }
+  return { service, confirmCalls, markCalls, commitments, isDelivered: () => deliveredDate === date }
 }
 
 function startTeam(t, { services, memory = false } = {}) {
@@ -284,4 +316,78 @@ test('prompt.js guides memory_search primary usage when external memory is activ
   const disabledBuiltin = startTeam(t, { memory: false })
   const disabledPrompt = disabledBuiltin.ctx.sections.get('bot-identity').text({ agent: { id: 'm1' } })
   assert.match(disabledPrompt, /call memory_search/)
+})
+
+test('ctrl_briefing defaults settle_now to true, shows honest diffDays & rolloverAlerts, delegates commitments, and masks memory_briefing on Chief only', async (t) => {
+  const mem = createFakeMemory({
+    date: '2026-12-10',
+    diffDays: 3,
+    pending: [{ id: 'buf_9', logical_date: '2026-12-07', source_type: 'correction', target: 'profile', content: 'Prefer immediate commit' }],
+    highlights: { hasContent: true, decisions: ['Ship resilience fix'], lessons: [], openQuestions: [], happened: [] },
+    rolloverAlerts: [{ logicalDate: '2026-12-09', status: 'failed', errorKind: 'recoverable', error: 'ACCOUNT_SIGN_IN_REQUIRED' }],
+  })
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-briefing-c39-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const restrictedBySession = new Map()
+  const ctx = fakeContext({ services: { dshMemory: mem.service } })
+  ctx.tools.schemas = () => [{ name: 'memory_briefing' }, { name: 'memory_buffer_manage' }]
+
+  const makeAgent = (id) => {
+    const denied = []
+    restrictedBySession.set(id, denied)
+    return {
+      id,
+      session: { id },
+      ctx: {
+        tools: {
+          register: () => () => {},
+          restrict: ({ deny }) => {
+            denied.push(...deny)
+            return () => {}
+          },
+        },
+        effect: () => {},
+        on: () => () => {},
+      },
+    }
+  }
+
+  const rt = createRuntime(ctx, { home, memory: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const chiefAgent = makeAgent('m1')
+  const privateAgent = makeAgent('p1')
+  await ctx.emitAsync('agent/created', { agent: chiefAgent })
+  await ctx.emitAsync('agent/created', { agent: privateAgent })
+
+  // Chief masks duplicate memory_briefing while keeping memory_buffer_manage; private bot does not mask memory_briefing
+  assert.deepEqual(restrictedBySession.get('m1'), ['memory_briefing'])
+  assert.deepEqual(restrictedBySession.get('p1'), [])
+
+  const ctrlBriefing = rt.teamTools.find(item => item.name === 'ctrl_briefing')
+  const briefingText = await ctrlBriefing.execute({ action: 'get', date: '2026-12-10' }, { agent: chiefAgent })
+  assert.match(briefingText, /最近日报亮点（2026-11-23 · 3 天前）/)
+  assert.match(briefingText, /待补跑 \/ 异常日结提醒/)
+  assert.match(briefingText, /2026-12-09/)
+
+  // Default settle_now omits flag -> true
+  const defaultConfirm = await ctrlBriefing.execute({ action: 'confirm', approve_ids: ['buf_9'] }, { agent: chiefAgent })
+  assert.match(defaultConfirm, /settled approved entries immediately/)
+  assert.equal(mem.confirmCalls.at(-1).settleNow, true)
+
+  // Explicit settle_now: false preserves defer opt-out
+  await ctrlBriefing.execute({ action: 'confirm', approve_ids: ['buf_9'], settle_now: false }, { agent: chiefAgent })
+  assert.equal(mem.confirmCalls.at(-1).settleNow, false)
+
+  // Commitment radar actions pass through ctrl_briefing
+  const added = await ctrlBriefing.execute({ action: 'add_commitment', commitment_summary: '补齐 P0 回归测试', due_date: '2026-12-12' }, { agent: chiefAgent })
+  assert.match(added, /Added commitment cmt_1/)
+  const listed = await ctrlBriefing.execute({ action: 'commitments' }, { agent: chiefAgent })
+  assert.match(listed, /cmt_1/)
+  const closed = await ctrlBriefing.execute({ action: 'close_commitment', commitment_ids: ['cmt_1'] }, { agent: chiefAgent })
+  assert.match(closed, /Updated 1 commitment\(s\) to "done"/)
 })
