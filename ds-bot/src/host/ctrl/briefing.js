@@ -18,9 +18,11 @@ function stripAutoMilestoneNotes(memory) {
   if (filtered.length === memory.buffer.pending.length) return memory
   const approved = Array.isArray(memory.buffer.approved) ? memory.buffer.approved : []
   const yesterdayHasContent = Boolean(memory.yesterday?.highlights?.hasContent)
+  const commitmentAttention = (memory.commitments?.totalAttention ?? 0) > 0
+  const hasDrift = Boolean(memory.goalDrift?.driftDetected)
   return {
     ...memory,
-    hasContent: yesterdayHasContent || filtered.length > 0 || approved.length > 0,
+    hasContent: yesterdayHasContent || filtered.length > 0 || approved.length > 0 || commitmentAttention || hasDrift,
     buffer: {
       ...memory.buffer,
       pending: filtered,
@@ -92,6 +94,25 @@ function formatUnifiedMarkdown({ date, memory, tickets }) {
       for (const item of approved) {
         lines.push(`- [已批准待落盘] \`${item.id}\` (${item.logical_date} · ${item.source_type} -> ${item.target}) ${item.content}`)
       }
+    }
+
+    const commitments = memory.commitments?.open ?? []
+    const attentionCommitments = memory.commitments?.attention ?? []
+    if (attentionCommitments.length > 0 || commitments.length > 0) {
+      const shown = attentionCommitments.length > 0 ? attentionCommitments.slice(0, 6) : commitments.slice(0, 4)
+      lines.push('', `### 承诺雷达（未闭环 ${commitments.length} 项 · 需关注 ${attentionCommitments.length} 项）`)
+      for (const c of shown) {
+        const badge = c.urgency === 'overdue' ? '[已逾期]' : c.urgency === 'due_soon' ? `[临近截止 ${c.dueDate}]` : c.urgency === 'stale' ? '[沉睡待闭环]' : '[未闭环]'
+        lines.push(`- ${badge} \`${c.id}\` ${c.summary}（${c.owner}, ${c.sourceDate}）`)
+      }
+    }
+
+    if (memory.goalDrift?.driftDetected) {
+      lines.push('', `### 目标偏航审计（${memory.goalDrift.auditDate} · 近 ${memory.goalDrift.windowDays} 天）`)
+      if (memory.goalDrift.coreGoals?.length > 0) lines.push(`- **核心目标**：${memory.goalDrift.coreGoals.join('；')}`)
+      if (memory.goalDrift.actualFocus?.length > 0) lines.push(`- **近期重心**：${memory.goalDrift.actualFocus.join('；')}`)
+      lines.push(`- **观察**：${memory.goalDrift.summary}`)
+      if (memory.goalDrift.recommendation) lines.push(`- **建议**：${memory.goalDrift.recommendation}`)
     }
   }
 

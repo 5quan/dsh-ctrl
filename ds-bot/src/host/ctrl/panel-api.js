@@ -158,13 +158,17 @@ export function install(rt) {
     const approvals = Array.isArray(rt.approvalsView?.()) ? rt.approvalsView() : []
     const tickets = collectAttentionTickets(rt)
     const buffer = collectPendingBuffer(rt)
+    const decisions = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
+      ? rt.decisionCards.list({ status: 'pending' })
+      : []
     const counts = {
       approvals: approvals.length,
       tickets: tickets.length,
       memory: buffer.totalPending,
+      decisions: decisions.length,
     }
     return {
-      total: counts.approvals + counts.tickets + counts.memory,
+      total: counts.approvals + counts.tickets + counts.memory + counts.decisions,
       counts,
     }
   }
@@ -420,16 +424,21 @@ export function install(rt) {
     }))
     const tickets = collectAttentionTickets(rt)
     const buffer = collectPendingBuffer(rt)
+    const decisionCards = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
+      ? rt.decisionCards.list({ status: 'pending' })
+      : []
     const counts = {
       approvals: approvals.length,
       tickets: tickets.length,
       memory: buffer.totalPending,
+      decisions: decisionCards.length,
     }
     return {
-      total: counts.approvals + counts.tickets + counts.memory,
+      total: counts.approvals + counts.tickets + counts.memory + counts.decisions,
       counts,
       approvals,
       tickets,
+      decisionCards,
       memoryPending: buffer.pending,
       generatedAt: Date.now(),
     }
@@ -513,6 +522,9 @@ export function install(rt) {
   function collectWorkflows(now = Date.now()) {
     const rawApprovals = Array.isArray(rt.approvalsView?.()) ? rt.approvalsView() : []
     const buffer = collectPendingBuffer(rt)
+    const decisionCards = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
+      ? rt.decisionCards.list({ status: 'pending' })
+      : []
     if (!rt.hasTicketStore?.()) {
       return {
         activeCount: 0,
@@ -522,6 +534,7 @@ export function install(rt) {
         recentCompleted: [],
         approvals: rawApprovals.map(mapApprovalSummary),
         memoryPending: buffer.pending,
+        decisionCards,
         generatedAt: now,
       }
     }
@@ -580,6 +593,7 @@ export function install(rt) {
         recentCompleted,
         approvals: rawApprovals.map(mapApprovalSummary),
         memoryPending: buffer.pending,
+        decisionCards,
         generatedAt: now,
       }
     } catch (error) {
@@ -592,6 +606,7 @@ export function install(rt) {
         recentCompleted: [],
         approvals: rawApprovals.map(mapApprovalSummary),
         memoryPending: buffer.pending,
+        decisionCards,
         generatedAt: now,
       }
     }
@@ -618,6 +633,7 @@ export function install(rt) {
       })),
       approvals: snapshot.approvals.slice(0, 2),
       memoryPending: snapshot.memoryPending.slice(0, 2),
+      decisionCards: snapshot.decisionCards.slice(0, 2),
     }
   }
 
@@ -635,6 +651,21 @@ export function install(rt) {
         return collectInbox()
       case 'workflows':
         return collectWorkflows()
+      case 'decision-cards':
+        return {
+          cards: rt.decisionCards?.list?.({
+            status: typeof body.status === 'string' ? body.status.trim() : 'pending',
+          }) ?? [],
+        }
+      case 'decision-resolve': {
+        if (!rt.decisionCards?.resolve) {
+          throw notFound('decisionCards service is not available.')
+        }
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        const optionId = typeof body.optionId === 'string' ? body.optionId.trim() : ''
+        if (!id) throw invalid('Decision card id is required.')
+        return await rt.decisionCards.resolve({ id, optionId })
+      }
       case 'ticket-usage':
         return await (rt.usageTicketSummary?.({
           ticketId: typeof body.ticketId === 'string' ? body.ticketId.trim() || undefined : undefined,

@@ -13847,6 +13847,7 @@ function teamActions({ call: call2, after, partFor, roster, ui: ui2, live, cards
     ctrlMemoryConfirm: (payload) => after(call2("ctrl-memory-confirm", payload)),
     ctrlInbox: () => call2("ctrl-inbox"),
     ctrlWorkflows: () => call2("ctrl-workflows"),
+    ctrlDecisionResolve: (id, optionId) => after(call2("ctrl-decision-resolve", { id, optionId })),
     ctrlTicketUsage: (ticketId) => call2("ctrl-ticket-usage", { ...ticketId ? { ticketId } : {}, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     ctrlModelsGet: () => call2("ctrl-models-get"),
     ctrlModelsSet: (payload) => call2("ctrl-models-set", payload),
@@ -27298,9 +27299,22 @@ function CtrlInboxDialog({ roster, actions, leaving = false }) {
     actions.closeCtrlInbox();
     if (targetId) actions.openMemory(targetId, "buffer");
   };
+  const resolveDecision = async (id, optionId) => {
+    setBusyId(id);
+    setError("");
+    try {
+      await actions.ctrlDecisionResolve(id, optionId);
+      await reload();
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)));
+    } finally {
+      setBusyId("");
+    }
+  };
   const approvals = data?.approvals ?? [];
   const tickets = data?.tickets ?? [];
   const memoryPending = data?.memoryPending ?? [];
+  const decisionCards = data?.decisionCards ?? [];
   const total = data?.total ?? 0;
   return (0, import_react34.createElement)(
     "div",
@@ -27387,6 +27401,38 @@ function CtrlInboxDialog({ roster, actions, leaving = false }) {
                 }, ct("前往对话", "Open chat"))
               ),
               ticket.waitingOn || ticket.nextStep ? (0, import_react34.createElement)("div", { className: "bt-ctrl-meta" }, [ticket.waitingOn ? `${ct("等待", "Waiting")}: ${ticket.waitingOn}` : "", ticket.nextStep ? `${ct("下一步", "Next")}: ${ticket.nextStep}` : ""].filter(Boolean).join(" · ")) : null
+            ))
+          ) : null,
+          decisionCards.length > 0 ? (0, import_react34.createElement)(
+            "section",
+            { className: "bt-ctrl-list" },
+            (0, import_react34.createElement)("div", { className: "bt-ctrl-section-head" }, (0, import_react34.createElement)("h3", null, ct("预调研决策卡 ({n})", "Pre-work decisions ({n})", { n: decisionCards.length }))),
+            decisionCards.map((card) => (0, import_react34.createElement)(
+              "div",
+              { key: card.id, className: "bt-ctrl-dc-card" },
+              (0, import_react34.createElement)(
+                "div",
+                { className: "bt-ctrl-card-head" },
+                (0, import_react34.createElement)(
+                  "div",
+                  { className: "bt-ctrl-tags" },
+                  (0, import_react34.createElement)("span", { className: "bt-ctrl-tag", "data-tone": "accent" }, ct("预调研", "Pre-work")),
+                  card.eventSource ? (0, import_react34.createElement)("span", { className: "bt-ctrl-note" }, card.eventSource) : null
+                )
+              ),
+              (0, import_react34.createElement)("div", { className: "bt-ctrl-card-title" }, card.title),
+              (0, import_react34.createElement)("div", { className: "bt-ctrl-meta" }, card.summary),
+              (0, import_react34.createElement)(
+                "div",
+                { className: "bt-ctrl-actions" },
+                (card.options ?? []).map((opt) => (0, import_react34.createElement)("button", {
+                  key: opt.id,
+                  type: "button",
+                  className: opt.action === "dismiss" ? "bt-soft bt-soft-sm" : opt.id === card.recommendedOptionId ? "bt-ctrl-btn-primary" : "bt-soft bt-soft-sm",
+                  disabled: busyId === card.id,
+                  onClick: () => void resolveDecision(card.id, opt.id)
+                }, opt.label))
+              )
             ))
           ) : null,
           memoryPending.length > 0 ? (0, import_react34.createElement)(
@@ -27530,9 +27576,6 @@ function CtrlWorkflowDock({ useRoster, actions }) {
   const summary = summarizeWorkflowStrip(wf);
   const approvals = Array.isArray(wf?.approvals) ? wf.approvals : [];
   const memoryPending = Array.isArray(wf?.memoryPending) ? wf.memoryPending : [];
-  if (!summary.hasActive && approvals.length === 0 && memoryPending.length === 0) {
-    return null;
-  }
   const answerApproval = async (id, choice) => {
     setBusyId(id);
     try {
@@ -27555,6 +27598,20 @@ function CtrlWorkflowDock({ useRoster, actions }) {
       setBusyId("");
     }
   };
+  const resolveDecision = async (id, optionId) => {
+    setBusyId(id);
+    try {
+      await actions.ctrlDecisionResolve(id, optionId);
+    } catch (error) {
+      actions.reportError?.(error, "ctrl-decision-resolve");
+    } finally {
+      setBusyId("");
+    }
+  };
+  const decisionCards = Array.isArray(wf?.decisionCards) ? wf.decisionCards : [];
+  if (!summary.hasActive && approvals.length === 0 && memoryPending.length === 0 && decisionCards.length === 0) {
+    return null;
+  }
   const lead = summary.lead;
   const leadMeta = lead ? stageMeta(lead.stage) : null;
   return (0, import_react35.createElement)(
@@ -27605,6 +27662,28 @@ function CtrlWorkflowDock({ useRoster, actions }) {
         { className: "bt-ctrl-actions" },
         (0, import_react35.createElement)("button", { type: "button", className: "bt-ctrl-btn-primary bt-ctrl-btn-xs", disabled: busyId === item.id, onClick: () => void confirmMemory(item.id, true) }, ct("入库", "Accept")),
         (0, import_react35.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busyId === item.id, onClick: () => void confirmMemory(item.id, false) }, ct("驳回", "Reject"))
+      )
+    )),
+    decisionCards.slice(0, 1).map((card) => (0, import_react35.createElement)(
+      "div",
+      { key: card.id, className: "bt-ctrl-dc-card" },
+      (0, import_react35.createElement)(
+        "div",
+        { className: "bt-ctrl-dc-head" },
+        (0, import_react35.createElement)("span", { className: "bt-ctrl-tag", "data-tone": "accent" }, ct("预调研决策", "Pre-work")),
+        (0, import_react35.createElement)("span", { className: "bt-ctrl-dc-title" }, card.title)
+      ),
+      (0, import_react35.createElement)("div", { className: "bt-ctrl-meta" }, card.summary),
+      (0, import_react35.createElement)(
+        "div",
+        { className: "bt-ctrl-actions" },
+        (card.options ?? []).map((opt) => (0, import_react35.createElement)("button", {
+          key: opt.id,
+          type: "button",
+          className: opt.action === "dismiss" ? "bt-soft bt-soft-sm" : opt.id === card.recommendedOptionId ? "bt-ctrl-btn-primary bt-ctrl-btn-xs" : "bt-soft bt-soft-sm",
+          disabled: busyId === card.id,
+          onClick: () => void resolveDecision(card.id, opt.id)
+        }, opt.label))
       )
     ))
   );
@@ -27669,11 +27748,24 @@ function CtrlWorkflowDialog({ roster, actions, leaving = false }) {
       setBusyId("");
     }
   };
+  const handleDecision = async (id, optionId) => {
+    setBusyId(id);
+    setError("");
+    try {
+      await actions.ctrlDecisionResolve(id, optionId);
+      await reload();
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)));
+    } finally {
+      setBusyId("");
+    }
+  };
   const workflows = data?.workflows ?? [];
   const recentCompleted = data?.recentCompleted ?? [];
   const approvals = data?.approvals ?? [];
   const memoryPending = data?.memoryPending ?? [];
-  const attentionCount = approvals.length + memoryPending.length;
+  const decisionCards = data?.decisionCards ?? [];
+  const attentionCount = approvals.length + memoryPending.length + decisionCards.length;
   const renderWorkflowCard = (item, completed = false) => {
     const meta = stageMeta(completed ? item.status : item.stage);
     const assignment = item.latestAssignment;
@@ -27818,6 +27910,33 @@ function CtrlWorkflowDialog({ roster, actions, leaving = false }) {
               )
             ),
             (0, import_react35.createElement)("div", { className: "bt-ctrl-meta" }, item.content)
+          )),
+          decisionCards.map((card) => (0, import_react35.createElement)(
+            "div",
+            { key: card.id, className: "bt-ctrl-dc-card" },
+            (0, import_react35.createElement)(
+              "div",
+              { className: "bt-ctrl-card-head" },
+              (0, import_react35.createElement)(
+                "div",
+                { className: "bt-ctrl-tags" },
+                (0, import_react35.createElement)("span", { className: "bt-ctrl-tag", "data-tone": "accent" }, ct("预调研决策卡", "Decision card")),
+                card.eventSource ? (0, import_react35.createElement)("span", { className: "bt-ctrl-note" }, card.eventSource) : null
+              )
+            ),
+            (0, import_react35.createElement)("div", { className: "bt-ctrl-card-title" }, card.title),
+            (0, import_react35.createElement)("div", { className: "bt-ctrl-meta" }, card.summary),
+            (0, import_react35.createElement)(
+              "div",
+              { className: "bt-ctrl-actions" },
+              (card.options ?? []).map((opt) => (0, import_react35.createElement)("button", {
+                key: opt.id,
+                type: "button",
+                className: opt.action === "dismiss" ? "bt-soft bt-soft-sm" : opt.id === card.recommendedOptionId ? "bt-ctrl-btn-primary" : "bt-soft bt-soft-sm",
+                disabled: busyId === card.id,
+                onClick: () => void handleDecision(card.id, opt.id)
+              }, opt.label))
+            )
           ))
         ) : recentCompleted.length === 0 ? (0, import_react35.createElement)("div", { className: "bt-ctrl-empty" }, ct("暂无近期已完成工作流记录。", "No recently completed workflows.")) : (0, import_react35.createElement)("div", { className: "bt-ctrl-list" }, recentCompleted.map((w) => renderWorkflowCard(w, true)))
       )
@@ -42249,6 +42368,9 @@ var CTRL_CSS = `
 .bt-ctrl-wf-step{display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink-3);font-size:11px;font-weight:500}
 .bt-ctrl-wf-step.is-done{background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:var(--bt-green)}
 .bt-ctrl-wf-step.is-active{background:var(--bt-accent-soft);color:var(--bt-accent);font-weight:600}
+.bt-ctrl-dc-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:.5px solid color-mix(in srgb,var(--bt-accent) 32%,var(--bt-line-2));border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 5%,var(--bt-card))}
+.bt-ctrl-dc-head{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-ctrl-dc-title{font-size:13px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ctrl-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
 .bt-ctrl-section-head h3{margin:0;font-size:12.5px;font-weight:600;color:var(--bt-ink-2);text-transform:none}
 .bt-ctrl-empty{padding:28px 16px;text-align:center;color:var(--bt-ink-3);font-size:13px}

@@ -14,6 +14,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { splitRef } from '../text.js'
 import { output } from '../tools.js'
 import { MODEL_DIRECTIONS, isQuotaOrRateLimitError } from './model-routing.js'
+import { isReadOnlyMandate, isToolAllowedInReadOnly } from './mandate-guard.js'
 import { TERMINAL_TICKET_STATUSES } from './tickets.js'
 
 export const WORKER_REPORT_STATUSES = ['progress', 'waiting_user', 'review', 'blocked', 'failed']
@@ -678,6 +679,50 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     }
   }
 
+  function restrictReadOnlyTools(workerAgent, workerState) {
+    if (!isReadOnlyMandate(workerState.mandate ?? workerState.ticket?.mandate)) return
+    const toolCtx = workerAgent?.ctx?.tools
+    if (typeof toolCtx?.restrict !== 'function') return
+    const denyNames = new Set([
+      'bash',
+      'shell',
+      'sh',
+      'zsh',
+      'powershell',
+      'pwsh',
+      'cmd',
+      'exec',
+      'run_command',
+      'command',
+      'terminal',
+      'execute_command',
+      'write_file',
+      'edit_file',
+      'delete_file',
+    ])
+    if (typeof ctx.tools?.schemas === 'function') {
+      try {
+        const schemas = ctx.tools.schemas(workerAgent)
+        if (Array.isArray(schemas)) {
+          for (const schema of schemas) {
+            const name = schema?.name
+            if (typeof name === 'string' && !isToolAllowedInReadOnly(name)) {
+              denyNames.add(name)
+            }
+          }
+        }
+      } catch {}
+    }
+    for (const name of denyNames) {
+      if (workerState.deniedReadOnlyTools?.has(name)) continue
+      try {
+        const lift = toolCtx.restrict({ deny: [name] })
+        if (typeof lift === 'function') workerState.disposers.push(lift)
+        workerState.deniedReadOnlyTools?.add(name)
+      } catch {}
+    }
+  }
+
   function scopeWorkerAgentTools(workerAgent, workerState) {
     const toolCtx = workerAgent?.ctx?.tools
     if (typeof toolCtx?.register === 'function') {
@@ -707,11 +752,13 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       }
     }
     restrictMemoryTools(workerAgent, workerState)
+    restrictReadOnlyTools(workerAgent, workerState)
     if (typeof ctx.on === 'function') {
       let disposed = false
       const offToolsChange = ctx.on('tools/change', () => {
         if (disposed || !activeWorkers.has(workerState.sessionId)) return
         restrictMemoryTools(workerAgent, workerState)
+        restrictReadOnlyTools(workerAgent, workerState)
       })
       workerState.disposers.push(() => { disposed = true })
       if (typeof offToolsChange === 'function') workerState.disposers.push(offToolsChange)
@@ -828,6 +875,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       progressReports: [],
       pendingApprovals: new Set(),
       deniedMemoryTools: new Set(),
+      deniedReadOnlyTools: new Set(),
       agent: null,
       mandateViolation: null,
       circuitBreak: null,
@@ -1377,6 +1425,41 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       }
 
       checkSummary = [checkSummary, `Independent review passed: ${revReport.summary}`].filter(Boolean).join('\n')
+    }
+
+    // Speculative Pre-Work completion: convert read_only research output into a One-Click Decision Card
+    if (effect.payload?.triggerKind === 'speculative_prework' && rt.decisionCards?.createFromReport) {
+      const card = rt.decisionCards.createFromReport({
+        ticket: latestTicket,
+        report,
+        eventMeta: effect.payload,
+      })
+      const waitingTicket = store.update(latestTicket.id, {
+        status: 'waiting_user',
+        waitingOn: card ? `decision_card:${card.id}` : 'user',
+        nextStep: card ? `点击决策卡选项拍板：${card.options.map(o => o.label).join(' / ')}` : 'User decision required',
+        blockers: '',
+        artifacts: finalArtifacts,
+      })
+      store.completeAssignment(assignment.id, {
+        reportStatus: 'waiting_user',
+        reportSummary: report.summary,
+        reportArtifacts: finalArtifacts,
+        stepCount: combinedSteps,
+        tokenUsage: combinedTokens,
+        now,
+      })
+      await notifyChief(
+        waitingTicket,
+        [
+          `Speculative pre-work ready for **${waitingTicket.title}** (${waitingTicket.id}${card ? ` · card ${card.id}` : ''}).`,
+          card ? `Findings: ${card.summary}` : `Findings: ${report.summary}`,
+          ...(card?.options?.length ? [`Options: ${card.options.map(o => `[${o.label}]`).join(' | ')}`] : []),
+          ...(finalArtifacts.length > 0 ? [`Artifacts: ${finalArtifacts.join(', ')}`] : []),
+        ].join('\n\n'),
+        { assignmentId: assignment.id, status: 'waiting_user', decisionCardId: card?.id ?? '' },
+      )
+      return
     }
 
     // Layer 3 / Finalization: auto-complete pure automated tickets, else hand to Chief/user for review.

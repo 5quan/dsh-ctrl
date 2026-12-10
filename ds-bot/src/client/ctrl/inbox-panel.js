@@ -93,9 +93,23 @@ export function CtrlInboxDialog({ roster, actions, leaving = false }) {
     if (targetId) actions.openMemory(targetId, 'buffer')
   }
 
+  const resolveDecision = async (id, optionId) => {
+    setBusyId(id)
+    setError('')
+    try {
+      await actions.ctrlDecisionResolve(id, optionId)
+      await reload()
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)))
+    } finally {
+      setBusyId('')
+    }
+  }
+
   const approvals = data?.approvals ?? []
   const tickets = data?.tickets ?? []
   const memoryPending = data?.memoryPending ?? []
+  const decisionCards = data?.decisionCards ?? []
   const total = data?.total ?? 0
 
   return h('div', { className: 'bt-mem-layer', 'data-leaving': leaving || undefined },
@@ -152,6 +166,25 @@ export function CtrlInboxDialog({ roster, actions, leaving = false }) {
                     ticket.waitingOn || ticket.nextStep
                       ? h('div', { className: 'bt-ctrl-meta' }, [ticket.waitingOn ? `${ct('等待', 'Waiting')}: ${ticket.waitingOn}` : '', ticket.nextStep ? `${ct('下一步', 'Next')}: ${ticket.nextStep}` : ''].filter(Boolean).join(' · '))
                       : null))) : null,
+                decisionCards.length > 0 ? h('section', { className: 'bt-ctrl-list' },
+                  h('div', { className: 'bt-ctrl-section-head' }, h('h3', null, ct('预调研决策卡 ({n})', 'Pre-work decisions ({n})', { n: decisionCards.length }))),
+                  decisionCards.map(card => h('div', { key: card.id, className: 'bt-ctrl-dc-card' },
+                    h('div', { className: 'bt-ctrl-card-head' },
+                      h('div', { className: 'bt-ctrl-tags' },
+                        h('span', { className: 'bt-ctrl-tag', 'data-tone': 'accent' }, ct('预调研', 'Pre-work')),
+                        card.eventSource ? h('span', { className: 'bt-ctrl-note' }, card.eventSource) : null)),
+                    h('div', { className: 'bt-ctrl-card-title' }, card.title),
+                    h('div', { className: 'bt-ctrl-meta' }, card.summary),
+                    h('div', { className: 'bt-ctrl-actions' },
+                      (card.options ?? []).map(opt => h('button', {
+                        key: opt.id,
+                        type: 'button',
+                        className: opt.action === 'dismiss'
+                          ? 'bt-soft bt-soft-sm'
+                          : (opt.id === card.recommendedOptionId ? 'bt-ctrl-btn-primary' : 'bt-soft bt-soft-sm'),
+                        disabled: busyId === card.id,
+                        onClick: () => void resolveDecision(card.id, opt.id),
+                      }, opt.label)))))) : null,
                 memoryPending.length > 0 ? h('section', { className: 'bt-ctrl-list' },
                   h('div', { className: 'bt-ctrl-section-head' },
                     h('h3', null, ct('待确认记忆 ({n})', 'Pending memory ({n})', { n: memoryPending.length })),
