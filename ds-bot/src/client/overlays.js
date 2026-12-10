@@ -11,6 +11,7 @@ import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
 import { MemoryDialog } from './memory-panel.js'
 import { CtrlMemoryDialog } from './ctrl/memory-panel.js'
 import { CtrlInboxDialog } from './ctrl/inbox-panel.js'
+import { CtrlWorkflowDialog } from './ctrl/workflow-panel.js'
 import { useLinger } from './motion.js'
 
 // How long a closing dialog or menu stays for its exit (see their [data-leaving] CSS).
@@ -62,6 +63,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const [memory, memoryLeaving] = useLinger(ui.memory && memoryOwner(ui.memory) ? ui.memory : null, DIALOG_EXIT_MS)
   const owner = memory ? memoryOwner(memory) : null
   const [inboxOpen, inboxLeaving] = useLinger(ui.ctrlInbox ? 'open' : null, DIALOG_EXIT_MS)
+  const [workflowsOpen, workflowsLeaving] = useLinger(ui.ctrlWorkflows ? 'open' : null, DIALOG_EXIT_MS)
   const [menu, menuLeaving] = useLinger(ui.menu, MENU_EXIT_MS)
   return h(Fragment, null,
     pane ? createPortal(h(BotPanel, { pane, leaving: shown === null, room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds }), document.body) : null,
@@ -74,5 +76,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     owner ? createPortal(roster.dshMemory === true
       ? h(CtrlMemoryDialog, { key: owner.id, owner, initialTab: ui.memoryTab ?? null, actions, leaving: memoryLeaving })
       : h(MemoryDialog, { key: owner.id, owner, actions, leaving: memoryLeaving }), document.body) : null,
-    inboxOpen ? createPortal(h(CtrlInboxDialog, { roster, actions, leaving: inboxLeaving }), document.body) : null)
+    inboxOpen ? createPortal(h(CtrlInboxDialog, { roster, actions, leaving: inboxLeaving }), document.body) : null,
+    workflowsOpen ? createPortal(h(CtrlWorkflowDialog, { roster, actions, leaving: workflowsLeaving }), document.body) : null)
 }
