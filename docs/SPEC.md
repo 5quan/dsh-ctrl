@@ -1,6 +1,6 @@
 # 开发规范与技术架构 Spec
 
-本规范用于保证 `5quan/dsh-ctrl`（编排与外壳）、`5quan/dsh-memory`（记忆与避坑底座）与 `5quan/dsh-Go`（客户端）在后续迭代中**少返工、边界清晰、可追溯**。
+本规范用于保证 `5quan/dsh-ctrl` 单仓双包 Monorepo（`packages/dsh-ctrl` 编排与外壳、`packages/dsh-memory` 记忆与避坑底座）与 `5quan/dsh-Go`（客户端）在后续迭代中**少返工、边界清晰、可追溯**。
 
 ---
 
@@ -12,7 +12,7 @@
 新建 Issue 时，正文必须包含以下 4 个固定段落：
 - **需求背景与目标（Goal）**：解决什么具体问题，为什么需要做，预期行为是什么。
 - **前置条件与依赖（Prerequisites）**：
-  - 依赖的底层服务版本 / 数据表 / 现有模块（如 `dsh@0.2.2-rc.5`、`dshMemory` 契约、`ds-bot/src/host/parts.js`）；
+  - 依赖的底层服务版本 / 数据表 / 现有模块（如 `dsh@0.2.2-rc.5`、`dshMemory` 契约、`packages/dsh-ctrl/src/host/parts.js`）；
   - 是否需要先完成某个前置 Issue；
   - 是否涉及敏感权限、外部网络或服务重启。
 - **影响范围（Scope）**：明确标注涉及 `后端 (dsh-ctrl)`、`记忆插件 (dsh-memory)`、`前端 (dsh-Go)` 还是 `部署 (deploy)`。
@@ -25,10 +25,9 @@
 
 ### 3. 开发与自测
 - 改动严格收敛在当前 Issue 的 Scope 内，不夹带无关重构。
-- `ds-bot/` 改动需补充并运行单元测试与校验：
-  - `npm run lint`（保证 `ctrl/` 下 0 errors、0 warnings）
-  - `node scripts/build-client.mjs --check`
-  - `npm run test:ctrl`（及受影响的上游核心单测，如 `test/install.test.js`）
+- 提交 PR 前在 Monorepo 根目录运行全量验证 `npm run verify`（覆盖前端 `--check`、`ctrl/` 0 警告 oxlint、上游 `lint`、`packages/dsh-memory` 单测、上游核心单测、跨包 E2E、离线评测与零 `ds-bot` 耦合检查）：
+  - 若单独调试 `packages/dsh-ctrl`：在 `packages/dsh-ctrl/` 运行 `node scripts/build-client.mjs --check`、`npm run lint`、`npm run test:ctrl`
+  - 若单独调试 `packages/dsh-memory`：在 `packages/dsh-memory/` 运行 `npm test`、`npm run eval:llm -- --dry-run`
 - 涉及联调配置或部署脚本变更，同步更新 `deploy/` 与 `docs/HANDOFF.md`。
 
 ### 4. 提交 PR / 合并并更新文档
@@ -43,8 +42,8 @@
 - 严格基于 `@deepseek-ai/dsh` 与 `@deepseek-ai/cordis` 公开插件 API 开发，**不直接修改 `node_modules/@deepseek-ai/dsh` 源码**，确保后续 DSH 升级可平滑迁移。
 
 ### 2. 上游隔离与 `ctrl/` 目录规范（先隔离、后精简）
-- **`ctrl/` 收敛原则**：所有 `dsh-ctrl` 自研后端模块必须放在 `ds-bot/src/host/ctrl/`（通过 `ds-bot/src/host/ctrl/index.js` 统一挂载），自研前端扩展放在 `ds-bot/src/client/ctrl/`，自研单元测试放在 `ds-bot/test/ctrl/`。
-- **上游文件最小修改**：上游 `ds-bot` 文件（如 `ds-bot/index.js`、`parts.js`、`approvals.js`、`prompt.js`、`constants.js`）只保留极薄钩子，不把大段业务逻辑混入上游目录。
+- **`ctrl/` 收敛原则**：所有 `dsh-ctrl` 自研后端模块必须放在 `packages/dsh-ctrl/src/host/ctrl/`（通过 `packages/dsh-ctrl/src/host/ctrl/index.js` 统一挂载），自研前端扩展放在 `packages/dsh-ctrl/src/client/ctrl/`，自研单元测试放在 `packages/dsh-ctrl/test/ctrl/`。
+- **上游文件最小修改**：上游 `ds-bot` 文件（如 `packages/dsh-ctrl/index.js`、`parts.js`、`approvals.js`、`prompt.js`、`constants.js`）只保留极薄钩子，不把大段业务逻辑混入上游目录；`packages/dsh-ctrl/package.json` 中的 `"name"` 保持为 `"ds-bot"`，避免破坏 DSH Profile bundle 名。
 - **静音优先、集中瘦身**：开发阶段通过配置（如 `memory: false`，会自动同步关闭 `learning`）静音不需要的上游能力；**不要在核心闭环跑通前对高耦合上游模块（如 `roomOf`）做破坏性删改**，待核心功能稳定后再做一次性精准裁剪。
 
 ### 3. 持久化与记忆外置原则（单向消费 `dsh-memory`）

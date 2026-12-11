@@ -1,0 +1,20 @@
+{
+  "name": "dsh-ctrl-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build:client": "node packages/dsh-ctrl/scripts/build-client.mjs",
+    "build:client:check": "node packages/dsh-ctrl/scripts/build-client.mjs --check",
+    "lint:ctrl": "node packages/dsh-ctrl/dev/harness/node_modules/oxlint/bin/oxlint -c packages/dsh-ctrl/.oxlintrc.json --max-warnings=0 packages/dsh-ctrl/src/host/ctrl packages/dsh-ctrl/src/client/ctrl packages/dsh-ctrl/test/ctrl",
+    "lint:ds-bot": "npm --prefix packages/dsh-ctrl run lint",
+    "test:memory": "npm --prefix packages/dsh-memory test",
+    "test:ctrl": "npm --prefix packages/dsh-ctrl run test:ctrl",
+    "test:cross": "node ./scripts/test-cross-package.mjs",
+    "eval:memory": "npm --prefix packages/dsh-memory run eval:llm -- --dry-run",
+    "bench:memory": "node --import ./packages/dsh-memory/test/harness-resolve.mjs ./packages/dsh-memory/scripts/bench-hot-path.mjs",
+    "verify": "node ./scripts/verify-all.mjs"
+  }
+}

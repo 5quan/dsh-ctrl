@@ -5,9 +5,9 @@
 当前核心开发聚焦在 Windows 本地，将 `5quan/dsh-ctrl`（Bot 外壳、模糊会话、工单与编排）与 `5quan/dsh-memory`（独立记忆插件）作为平级插件同时挂载到独立调试 Profile `bot-dev`：
 
 ```powershell
-# 1) 挂载两个本地插件源码（均与日常 desktop Profile 隔离）
-dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/ds-bot
-dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-memory
+# 1) 挂载 Monorepo 内的两个本地插件源码（均与日常 desktop Profile 隔离）
+dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/packages/dsh-ctrl
+dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/packages/dsh-memory
 
 # 2) 参考 profiles/bot-dev.patch.yml 关闭 ds-bot 原生记忆与学习轮询
 #    (memory: false 会同时静音原生 memory 与 learning 模块)
