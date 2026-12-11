@@ -94,6 +94,18 @@ export function install(rt) {
     }
   }
 
+  function readMemoryDoc(options = {}) {
+    const svc = getService()
+    if (typeof svc?.readMemoryDoc !== 'function') return undefined
+    return svc.readMemoryDoc(options)
+  }
+
+  function saveMemoryDoc(options = {}) {
+    const svc = getService()
+    if (typeof svc?.saveMemoryDoc !== 'function') return undefined
+    return svc.saveMemoryDoc(options)
+  }
+
   function matchEntities(text, options = {}) {
     const svc = getService()
     if (typeof svc?.matchEntities !== 'function') return { ...EMPTY_MATCH }
@@ -340,6 +352,8 @@ export function install(rt) {
     getMorningBriefing,
     markBriefingDelivered,
     confirmBufferItems,
+    readMemoryDoc,
+    saveMemoryDoc,
     listCommitments,
     upsertCommitment,
     updateCommitmentStatus,

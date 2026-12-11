@@ -236,14 +236,18 @@ export function install(rt) {
     const todayDate = date || rt.memoryBridge?.getCurrentLogicalDate?.() || localDateToday(rt.config?.timeZone)
     const now = Date.now()
     deliveredDates.set(scope, todayDate)
-    try {
-      rt.openTicketStore?.().setMeta(`briefing:${scope}`, {
-        lastBriefedDate: todayDate,
-        deliveredAt: now,
-        ...(sessionId ? { sessionId } : {}),
-      }, now)
-    } catch (error) {
-      rt.warn?.('ds-bot: persisting briefing meta failed: %s', error?.message ?? error)
+    // Preserve lazy tickets.sqlite invariant on zero-ticket systems: only mirror into
+    // ctrl_meta if tickets.sqlite already exists; otherwise dshMemory + deliveredDates hold truth.
+    if (rt.hasTicketStore?.()) {
+      try {
+        rt.openTicketStore().setMeta(`briefing:${scope}`, {
+          lastBriefedDate: todayDate,
+          deliveredAt: now,
+          ...(sessionId ? { sessionId } : {}),
+        }, now)
+      } catch (error) {
+        rt.warn?.('ds-bot: persisting briefing meta failed: %s', error?.message ?? error)
+      }
     }
     rt.memoryBridge?.markBriefingDelivered?.({ date: todayDate, scope, sessionId })
     return { ok: true, date: todayDate, scope, deliveredAt: now }

@@ -75,6 +75,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/status',
     'on agent/pre-step',
     'on session/event',
+    'on agent/pre-step',
     'effect ds-bot: worker identity section',
     'prompt ctrl-worker 642',
     'on session/event',

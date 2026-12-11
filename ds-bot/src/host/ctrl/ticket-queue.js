@@ -12,6 +12,7 @@ export function createTicketQueue({
   maxWorkers = DEFAULT_MAX_WORKERS,
   humanReserve = DEFAULT_HUMAN_RESERVE,
   effectPollMs = DEFAULT_EFFECT_POLL_MS,
+  effectLeaseMs,
   clock = { now: () => Date.now() },
   warn = () => {},
 } = {}) {
@@ -144,12 +145,22 @@ export function createTicketQueue({
       } else {
         await exec()
       }
-      openStore().completeEffect(effect.id, { now: clock.now() })
+      const store = openStore()
+      const current = store.getEffect(effect.id)
+      if (current?.status === 'done' || current?.status === 'dead') {
+        return true
+      }
+      store.completeEffect(effect.id, { now: clock.now() })
       return true
     } catch (error) {
       let failed
       try {
-        failed = openStore().failEffect(effect.id, error?.message ?? String(error), { now: clock.now() })
+        const store = openStore()
+        const current = store.getEffect(effect.id)
+        if (current?.status === 'done' || current?.status === 'dead') {
+          return false
+        }
+        failed = store.failEffect(effect.id, error?.message ?? String(error), { now: clock.now() })
       } catch (failErr) {
         warn('ds-bot: failing effect %s failed: %s', effect.id, failErr?.message ?? failErr)
         return false
@@ -175,7 +186,12 @@ export function createTicketQueue({
     activePumpCount += 1
     try {
       const store = openStore()
-      const due = store.claimDueEffects({ now, limit, kinds: [...handlers.keys()] })
+      const due = store.claimDueEffects({
+        now,
+        limit,
+        kinds: [...handlers.keys()],
+        ...(effectLeaseMs !== undefined ? { leaseMs: effectLeaseMs } : {}),
+      })
       if (due.length === 0) return { claimed: 0, completed: 0, failed: 0 }
 
       const outcomes = await Promise.all(due.map(runClaimedEffect))

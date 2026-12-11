@@ -3,6 +3,7 @@
 //   recurring routines run cleanly with mandate/acceptance/skill budgets.
 // - Preserves `tickets.sqlite` lazy-creation invariant on all read paths.
 import { randomUUID } from 'node:crypto'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { reminderText } from '../schedules.js'
 import { output } from '../tools.js'
@@ -10,6 +11,7 @@ import { MODEL_DIRECTIONS } from './model-routing.js'
 import { TERMINAL_TICKET_STATUSES } from './tickets.js'
 
 const META_KEY = 'scheduled-workflows:list'
+const WORKFLOW_NOTICE_SOURCE_KIND = 'dsh-ctrl/scheduled-workflow-notice'
 const MAX_WORKFLOWS = 50
 const DEFAULT_MANDATE = 'maxSteps: 15, maxTokens: 40000'
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -137,22 +139,26 @@ export function install(rt) {
     })
   }
 
+  function normalizeWorkflows(saved) {
+    return Array.isArray(saved) ? saved.filter(item => item && typeof item === 'object' && item.id).map(item => ({ ...item })) : []
+  }
+
   function loadWorkflows() {
     if (!rt.hasTicketStore?.()) return []
     try {
-      const saved = rt.openTicketStore().getMeta(META_KEY)
-      return Array.isArray(saved) ? saved.filter(item => item && typeof item === 'object' && item.id) : []
+      return normalizeWorkflows(rt.openTicketStore().getMeta(META_KEY))
     } catch {
       return []
     }
   }
 
-  function saveWorkflows(list) {
-    rt.openTicketStore().setMeta(META_KEY, list.slice(0, MAX_WORKFLOWS), Date.now())
-  }
-
   function listWorkflows() {
     return loadWorkflows().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  }
+
+  function resolveLiveSessionId(workflow) {
+    const ownerLive = workflow?.ownerBotId ? rt.chatOf?.(workflow.ownerBotId) : undefined
+    return ownerLive || workflow?.sessionId || ''
   }
 
   async function syncScheduleState(workflow, action) {
@@ -161,12 +167,22 @@ export function install(rt) {
       await scheduleService.edit({ id: workflow.scheduleId, action })
       return
     }
-    if (action === 'delete' && workflow.sessionId) {
-      await scheduleService.delete({ sessionId: workflow.sessionId, id: workflow.scheduleId })
+    if (action === 'delete') {
+      const liveSessionId = resolveLiveSessionId(workflow)
+      if (!liveSessionId) return
+      try {
+        await scheduleService.delete({ sessionId: liveSessionId, id: workflow.scheduleId })
+      } catch (error) {
+        if (workflow.sessionId && workflow.sessionId !== liveSessionId) {
+          await scheduleService.delete({ sessionId: workflow.sessionId, id: workflow.scheduleId })
+        } else {
+          throw error
+        }
+      }
     }
   }
 
-  async function runWorkflow(workflowId, { triggerKind = 'schedule', triggerRef = '' } = {}) {
+  async function runWorkflow(workflowId, { triggerKind = 'schedule', triggerRef = '', sessionId } = {}) {
     const workflows = loadWorkflows()
     const wf = workflows.find(item => item.id === workflowId)
     if (!wf) return { ok: false, reason: 'NOT_FOUND' }
@@ -179,10 +195,16 @@ export function install(rt) {
     if (wf.lastTicketId) {
       const prevTicket = store.get(wf.lastTicketId)
       if (prevTicket && !TERMINAL_TICKET_STATUSES.has(prevTicket.status)) {
-        wf.lastRunAt = now
-        wf.lastRunStatus = 'skipped_active'
-        wf.updatedAt = now
-        saveWorkflows(workflows)
+        store.updateMeta(META_KEY, (saved) => {
+          const list = normalizeWorkflows(saved)
+          const item = list.find(entry => entry.id === workflowId)
+          if (!item) return undefined
+          item.lastRunAt = now
+          item.lastRunStatus = 'skipped_active'
+          if (sessionId) item.sessionId = sessionId
+          item.updatedAt = now
+          return list.slice(0, MAX_WORKFLOWS)
+        }, now)
         return { ok: true, skipped: true, reason: 'PREVIOUS_TICKET_ACTIVE', ticketId: prevTicket.id }
       }
     }
@@ -219,16 +241,24 @@ export function install(rt) {
       },
     })
 
-    wf.lastRunAt = now
-    wf.lastTicketId = ticket.id
-    wf.lastRunStatus = submitted?.assignment ? 'dispatched' : 'queued_ticket'
-    wf.runCount = (wf.runCount ?? 0) + 1
-    wf.updatedAt = now
-    saveWorkflows(workflows)
+    let updatedWf = { ...wf }
+    store.updateMeta(META_KEY, (saved) => {
+      const list = normalizeWorkflows(saved)
+      const item = list.find(entry => entry.id === workflowId)
+      if (!item) return undefined
+      item.lastRunAt = now
+      item.lastTicketId = ticket.id
+      item.lastRunStatus = submitted?.assignment ? 'dispatched' : 'queued_ticket'
+      item.runCount = (item.runCount ?? 0) + 1
+      if (sessionId) item.sessionId = sessionId
+      item.updatedAt = now
+      updatedWf = { ...item }
+      return list.slice(0, MAX_WORKFLOWS)
+    }, now)
 
     return {
       ok: true,
-      workflow: { ...wf },
+      workflow: updatedWf,
       ticket,
       assignmentId: submitted?.assignment?.id ?? '',
     }
@@ -249,9 +279,69 @@ export function install(rt) {
       const dedupKey = `${wfId}:${refBase}`
       if (inFlightTriggers.has(dedupKey)) continue
       inFlightTriggers.add(dedupKey)
-      void runWorkflow(wfId, { triggerKind: 'schedule', triggerRef: refBase })
+      void runWorkflow(wfId, { triggerKind: 'schedule', triggerRef: refBase, sessionId })
         .catch(err => rt.warn?.('ds-bot: scheduled workflow %s trigger failed: %s', wfId, err?.message ?? err))
         .finally(() => inFlightTriggers.delete(dedupKey))
+    }
+  })
+
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (decision?.kind !== 'enter' || !Array.isArray(decision.messages) || decision.messages.length === 0) {
+      return decision
+    }
+    const sessionId = payload?.agent?.id
+    const botId = sessionId ? rt.chatOwners?.get?.(sessionId) : undefined
+    if (!botId || !rt.isMain?.(botId) || rt.botOf?.(botId)?.private === true) {
+      return decision
+    }
+    if (payload?.step !== undefined && payload.step !== 1) {
+      return decision
+    }
+
+    let latestUser
+    for (let i = decision.messages.length - 1; i >= 0; i -= 1) {
+      const msg = decision.messages[i]
+      if (msg?.role === 'user' && msg?.source?.form !== 'notice') {
+        latestUser = msg
+        break
+      }
+    }
+    if (latestUser?.source?.kind !== 'schedule') {
+      return decision
+    }
+
+    const ids = extractWorkflowIdsFromScheduleText(textOf(latestUser.content))
+    if (ids.length === 0) {
+      return decision
+    }
+
+    const workflows = loadWorkflows()
+    const statusLines = ids.map((wfId) => {
+      const wf = workflows.find(item => item.id === wfId)
+      if (!wf) return `- ${wfId}: 定时流触发已由宿主接管。`
+      if (wf.status !== 'active') return `- ${wfId} (${wf.name}): 当前为 ${wf.status} 状态。`
+      if (wf.lastRunStatus === 'skipped_active' && wf.lastTicketId) {
+        return `- ${wfId} (${wf.name}): 上一轮工单 ${wf.lastTicketId} 仍在运行中，宿主已跳过重复派发。`
+      }
+      return `- ${wfId} (${wf.name}): 宿主已自动派发隔离 Worker 工单${wf.lastTicketId ? ` ${wf.lastTicketId}` : ''} 执行。`
+    })
+
+    const notice = createUserMessage({
+      content: [{
+        type: 'text',
+        text: [
+          '## 定时工作流宿主接管通知（dsh-ctrl）',
+          ...statusLines,
+          '严禁重复调用 `ticket_create`、`ticket_dispatch` 或 `ctrl_workflow_schedule(action="create")`；也不要亲自执行耗时操作。请仅向用户作 1 句简明确认即可。',
+        ].join('\n'),
+      }],
+      source: { kind: WORKFLOW_NOTICE_SOURCE_KIND, form: 'notice' },
+    })
+
+    return {
+      ...decision,
+      messages: [notice, ...decision.messages],
     }
   })
 
@@ -364,8 +454,21 @@ export function install(rt) {
           createdAt: now,
           updatedAt: now,
         }
-        existingList.push(record)
-        saveWorkflows(existingList)
+        let concurrentDup = null
+        rt.openTicketStore().updateMeta(META_KEY, (saved) => {
+          const list = normalizeWorkflows(saved)
+          const dupNow = list.find(item => item.status !== 'deleted' && normalizeWorkflowKey(item.name) === norm)
+          if (dupNow) {
+            concurrentDup = dupNow
+            return undefined
+          }
+          list.push(record)
+          return list.slice(0, MAX_WORKFLOWS)
+        }, now)
+        if (concurrentDup) {
+          try { await syncScheduleState(record, 'delete') } catch {}
+          return `Scheduled workflow "${concurrentDup.name}" already exists (${concurrentDup.id}, status: ${concurrentDup.status}). Pause, resume, or delete it instead.`
+        }
         return `Created scheduled workflow ${record.id} ("${record.name}", ${record.timingLabel}, scheduleId: ${record.scheduleId || 'none'}).`
       }
 
@@ -390,10 +493,20 @@ export function install(rt) {
         } catch (error) {
           rt.warn?.('ds-bot: syncing schedule %s (%s) failed: %s', wf.id, args.action, error?.message ?? error)
         }
-        wf.status = nextStatus
-        wf.updatedAt = Date.now()
-        saveWorkflows(workflows)
-        return `Scheduled workflow ${wf.id} ("${wf.name}") is now ${nextStatus}.`
+        const now = Date.now()
+        const liveSession = resolveLiveSessionId(wf)
+        let savedWf = wf
+        rt.openTicketStore().updateMeta(META_KEY, (saved) => {
+          const list = normalizeWorkflows(saved)
+          const item = list.find(entry => entry.id === id)
+          if (!item) return undefined
+          item.status = nextStatus
+          if (liveSession) item.sessionId = liveSession
+          item.updatedAt = now
+          savedWf = { ...item }
+          return list.slice(0, MAX_WORKFLOWS)
+        }, now)
+        return `Scheduled workflow ${savedWf.id} ("${savedWf.name}") is now ${nextStatus}.`
       }
 
       if (args.action === 'delete') {
@@ -402,9 +515,17 @@ export function install(rt) {
         } catch (error) {
           rt.warn?.('ds-bot: deleting schedule %s failed: %s', wf.id, error?.message ?? error)
         }
-        workflows.splice(idx, 1)
-        saveWorkflows(workflows)
-        return `Deleted scheduled workflow ${wf.id} ("${wf.name}").`
+        const now = Date.now()
+        let deletedName = wf.name
+        rt.openTicketStore().updateMeta(META_KEY, (saved) => {
+          const list = normalizeWorkflows(saved)
+          const at = list.findIndex(entry => entry.id === id)
+          if (at === -1) return undefined
+          deletedName = list[at].name
+          list.splice(at, 1)
+          return list.slice(0, MAX_WORKFLOWS)
+        }, now)
+        return `Deleted scheduled workflow ${wf.id} ("${deletedName}").`
       }
 
       return `Unknown action "${args.action}". Use one of: ${ACTIONS.join(', ')}.`

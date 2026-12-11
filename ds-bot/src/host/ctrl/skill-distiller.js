@@ -154,11 +154,13 @@ export function install(rt) {
   }
 
   function markSeen(ticketId, cardId, now) {
-    const map = loadSeenMap()
-    map[ticketId] = { cardId, at: now }
-    const entries = Object.entries(map).sort((a, b) => (a[1]?.at ?? 0) - (b[1]?.at ?? 0))
-    while (entries.length > MAX_SEEN) entries.shift()
-    rt.openTicketStore().setMeta(SEEN_META_KEY, Object.fromEntries(entries), now)
+    rt.openTicketStore().updateMeta(SEEN_META_KEY, (saved) => {
+      const map = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved } : {}
+      map[ticketId] = { cardId, at: now }
+      const entries = Object.entries(map).sort((a, b) => (a[1]?.at ?? 0) - (b[1]?.at ?? 0))
+      while (entries.length > MAX_SEEN) entries.shift()
+      return Object.fromEntries(entries)
+    }, now)
   }
 
   function distillCompletedTicket({

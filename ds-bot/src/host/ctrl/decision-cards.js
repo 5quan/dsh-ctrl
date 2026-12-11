@@ -108,24 +108,27 @@ export function parseDecisionCardFromReport(report, ticket, eventMeta = {}) {
   }
 }
 
+function normalizeCards(saved) {
+  return Array.isArray(saved) ? saved.filter(c => c && typeof c === 'object' && c.id).map(c => ({ ...c })) : []
+}
+
+function trimCards(cards) {
+  const pending = cards.filter(c => c.status === 'pending')
+  const settled = cards
+    .filter(c => c.status !== 'pending')
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .slice(0, MAX_CARDS)
+  return [...pending, ...settled]
+}
+
 export function install(rt) {
   function loadCards() {
     if (!rt.hasTicketStore?.()) return []
     try {
-      const saved = rt.openTicketStore().getMeta(META_KEY)
-      return Array.isArray(saved) ? saved.filter(c => c && typeof c === 'object' && c.id) : []
+      return normalizeCards(rt.openTicketStore().getMeta(META_KEY))
     } catch {
       return []
     }
-  }
-
-  function saveCards(cards) {
-    const pending = cards.filter(c => c.status === 'pending')
-    const settled = cards
-      .filter(c => c.status !== 'pending')
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      .slice(0, MAX_CARDS)
-    rt.openTicketStore().setMeta(META_KEY, [...pending, ...settled], Date.now())
   }
 
   function list({ status = 'pending', limit = 30 } = {}) {
@@ -163,11 +166,6 @@ export function install(rt) {
     const recId = typeof recommendedOptionId === 'string' && normOptions.some(o => o.id === recommendedOptionId)
       ? recommendedOptionId
       : normOptions[0].id
-    const now = Date.now()
-    const cards = loadCards()
-    const existing = ticketId
-      ? cards.find(c => c.ticketId === ticketId && c.eventSource === eventSource && c.status === 'pending')
-      : undefined
     const fields = {
       title: cleanTitle,
       summary: cleanSummary,
@@ -180,24 +178,34 @@ export function install(rt) {
       artifacts: Array.isArray(artifacts) ? [...artifacts] : [],
       ...(skillPayload ? { skillPayload } : {}),
     }
-    if (existing) {
-      Object.assign(existing, fields, { updatedAt: now })
-      saveCards(cards)
-      return { ...existing }
-    }
-    const card = {
-      id: `dc-${randomUUID().slice(0, 8)}`,
-      ticketId,
-      ownerBotId,
-      ...fields,
-      status: 'pending',
-      resolution: null,
-      createdAt: now,
-      updatedAt: now,
-    }
-    cards.push(card)
-    saveCards(cards)
-    return { ...card }
+
+    const now = Date.now()
+    let savedCard = null
+    rt.openTicketStore().updateMeta(META_KEY, (saved) => {
+      const cards = normalizeCards(saved)
+      const existing = ticketId
+        ? cards.find(c => c.ticketId === ticketId && c.eventSource === fields.eventSource && c.status === 'pending')
+        : undefined
+      if (existing) {
+        Object.assign(existing, fields, { updatedAt: now })
+        savedCard = { ...existing }
+        return trimCards(cards)
+      }
+      const card = {
+        id: `dc-${randomUUID().slice(0, 8)}`,
+        ticketId,
+        ownerBotId,
+        ...fields,
+        status: 'pending',
+        resolution: null,
+        createdAt: now,
+        updatedAt: now,
+      }
+      cards.push(card)
+      savedCard = { ...card }
+      return trimCards(cards)
+    }, now)
+    return savedCard
   }
 
   function createFromReport({ ticket, report, eventMeta = {} } = {}) {
@@ -211,92 +219,131 @@ export function install(rt) {
   }
 
   async function resolve({ id, optionId } = {}) {
-    const cards = loadCards()
-    const card = cards.find(c => c.id === id)
-    if (!card) {
+    const initial = get(id)
+    if (!initial) {
       throw Object.assign(new Error(`Decision card "${id}" not found.`), { code: 'bot/not-found' })
     }
-    if (card.status !== 'pending') {
-      return { ok: true, alreadyResolved: true, card }
+    if (initial.status !== 'pending') {
+      return { ok: true, alreadyResolved: true, card: { ...initial } }
     }
 
-    const chosen = card.options.find(o => o.id === optionId) ?? card.options[0]
+    const chosen = initial.options.find(o => o.id === optionId) ?? initial.options[0]
     const now = Date.now()
     const store = rt.openTicketStore()
-    const researchTicket = card.ticketId ? store.get(card.ticketId) : undefined
-    if (researchTicket && !TERMINAL_TICKET_STATUSES.has(researchTicket.status)) {
-      try {
-        store.update(researchTicket.id, {
-          status: 'done',
-          waitingOn: '',
-          nextStep: '',
-          blockers: '',
-        })
-      } catch {}
-    }
-
-    let createdTicket = null
-    const targetBotId = (card.ownerBotId && rt.botOf?.(card.ownerBotId) ? card.ownerBotId : undefined)
-      ?? rt.state?.mainBotIds?.[0]
-
-    if (chosen.action === 'dismiss') {
-      card.status = 'dismissed'
-      card.resolution = { optionId: chosen.id, action: 'dismiss', at: now }
-      card.updatedAt = now
-      saveCards(cards)
-      return { ok: true, action: 'dismiss', card: { ...card } }
-    }
 
     if (chosen.action === 'save_skill') {
-      if (!card.skillPayload || typeof rt.ctrlSkills?.saveUserSkill !== 'function') {
+      if (!initial.skillPayload || typeof rt.ctrlSkills?.saveUserSkill !== 'function') {
         throw Object.assign(new Error('Skill distillation payload or ctrlSkills service unavailable.'), { code: 'bot/invalid' })
       }
-      const saved = rt.ctrlSkills.saveUserSkill({ ...card.skillPayload, overwrite: true })
+      const saved = rt.ctrlSkills.saveUserSkill({ ...initial.skillPayload, overwrite: true })
       if (!saved?.ok) {
         throw Object.assign(new Error(`Could not save skill: ${saved?.reason ?? 'unknown error'}`), { code: 'bot/invalid' })
       }
+      let result = null
+      store.updateMeta(META_KEY, (metaVal) => {
+        const cards = normalizeCards(metaVal)
+        const card = cards.find(c => c.id === id)
+        if (!card) {
+          throw Object.assign(new Error(`Decision card "${id}" not found.`), { code: 'bot/not-found' })
+        }
+        if (card.status !== 'pending') {
+          result = { ok: true, alreadyResolved: true, card: { ...card } }
+          return undefined
+        }
+        card.status = 'resolved'
+        card.resolution = {
+          optionId: chosen.id,
+          action: 'save_skill',
+          skillName: saved.slug,
+          skillPath: saved.path,
+          at: now,
+        }
+        card.updatedAt = now
+        result = { ok: true, action: 'save_skill', skill: saved, card: { ...card } }
+        return trimCards(cards)
+      }, now)
+      return result
+    }
+
+    let createdTicket = null
+    let targetBotId = (initial.ownerBotId && rt.botOf?.(initial.ownerBotId) ? initial.ownerBotId : undefined)
+      ?? rt.state?.mainBotIds?.[0]
+    let result = null
+
+    store.updateMeta(META_KEY, (metaVal) => {
+      const cards = normalizeCards(metaVal)
+      const card = cards.find(c => c.id === id)
+      if (!card) {
+        throw Object.assign(new Error(`Decision card "${id}" not found.`), { code: 'bot/not-found' })
+      }
+      if (card.status !== 'pending') {
+        result = { ok: true, alreadyResolved: true, card: { ...card } }
+        return undefined
+      }
+
+      const researchTicket = card.ticketId ? store.get(card.ticketId) : undefined
+      if (researchTicket && !TERMINAL_TICKET_STATUSES.has(researchTicket.status)) {
+        try {
+          store.update(researchTicket.id, {
+            status: 'done',
+            waitingOn: '',
+            nextStep: '',
+            blockers: '',
+          })
+        } catch {}
+      }
+
+      if (chosen.action === 'dismiss') {
+        card.status = 'dismissed'
+        card.resolution = { optionId: chosen.id, action: 'dismiss', at: now }
+        card.updatedAt = now
+        result = { ok: true, action: 'dismiss', card: { ...card } }
+        return trimCards(cards)
+      }
+
+      targetBotId = (card.ownerBotId && rt.botOf?.(card.ownerBotId) ? card.ownerBotId : undefined)
+        ?? rt.state?.mainBotIds?.[0]
+      if (chosen.action === 'create_ticket' && targetBotId) {
+        createdTicket = store.create({
+          title: card.title,
+          goal: chosen.detail || card.summary,
+          ownerBotId: targetBotId,
+          createdByBotId: targetBotId,
+          status: 'open',
+          nextStep: `基于预调研决策卡 ${card.id} 执行：${chosen.label}`,
+          artifacts: card.artifacts,
+        })
+      }
+
       card.status = 'resolved'
       card.resolution = {
         optionId: chosen.id,
-        action: 'save_skill',
-        skillName: saved.slug,
-        skillPath: saved.path,
+        action: chosen.action,
+        ...(createdTicket ? { createdTicketId: createdTicket.id } : {}),
         at: now,
       }
       card.updatedAt = now
-      saveCards(cards)
-      return { ok: true, action: 'save_skill', skill: saved, card: { ...card } }
+      result = {
+        ok: true,
+        action: chosen.action,
+        card: { ...card },
+        ...(createdTicket ? { createdTicket } : {}),
+      }
+      return trimCards(cards)
+    }, now)
+
+    if (result?.alreadyResolved || chosen.action === 'dismiss') {
+      return result
     }
 
-    if (chosen.action === 'create_ticket' && targetBotId) {
-      createdTicket = store.create({
-        title: card.title,
-        goal: chosen.detail || card.summary,
-        ownerBotId: targetBotId,
-        createdByBotId: targetBotId,
-        status: 'open',
-        nextStep: `基于预调研决策卡 ${card.id} 执行：${chosen.label}`,
-        artifacts: card.artifacts,
-      })
-    }
-
-    card.status = 'resolved'
-    card.resolution = {
-      optionId: chosen.id,
-      action: chosen.action,
-      ...(createdTicket ? { createdTicketId: createdTicket.id } : {}),
-      at: now,
-    }
-    card.updatedAt = now
-    saveCards(cards)
-
+    const resolvedCard = result.card
     if (targetBotId && typeof rt.deliver === 'function' && rt.botOf?.(targetBotId)) {
       const promptLines = [
-        `用户已在决策卡 [${card.id}] 拍板：**${chosen.label}**（${card.title}）`,
-        `预调研摘要：${card.summary}`,
+        `用户已在决策卡 [${resolvedCard.id}] 拍板：**${chosen.label}**（${resolvedCard.title}）`,
+        `预调研摘要：${resolvedCard.summary}`,
         ...(chosen.detail ? [`执行方案细节：${chosen.detail}`] : []),
         ...(createdTicket ? [`已自动生成跟进工单：${createdTicket.id}`] : []),
-        ...(card.evidence?.length > 0 ? [`相关依据：${card.evidence.join('；')}`] : []),
+        ...(resolvedCard.evidence?.length > 0 ? [`相关依据：${resolvedCard.evidence.join('；')}`] : []),
         chosen.action === 'draft_reply'
           ? '请直接据此为用户起草回复草稿或给出可直接发送的版本，等待最终确认后发送。'
           : `请按上述方案推进工单 ${createdTicket?.id ?? ''} 并向用户简明汇报。`,
@@ -310,16 +357,11 @@ export function install(rt) {
           recordExchange: false,
         })
       } catch (error) {
-        rt.warn?.('ds-bot: delivering decision card resolution %s failed: %s', card.id, error?.message ?? error)
+        rt.warn?.('ds-bot: delivering decision card resolution %s failed: %s', resolvedCard.id, error?.message ?? error)
       }
     }
 
-    return {
-      ok: true,
-      action: chosen.action,
-      card: { ...card },
-      ...(createdTicket ? { createdTicket } : {}),
-    }
+    return result
   }
 
   rt.decisionCards = {
