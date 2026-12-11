@@ -78,7 +78,7 @@ export function CtrlInboxDialog({ roster, actions, leaving = false }) {
     setBusyId(id)
     setError('')
     try {
-      await actions.ctrlMemoryConfirm(approve ? { approveIds: [id], rejectIds: [], settleNow: false } : { approveIds: [], rejectIds: [id], settleNow: false })
+      await actions.ctrlMemoryConfirm(approve ? { approveIds: [id], rejectIds: [], settleNow: true } : { approveIds: [], rejectIds: [id], settleNow: false })
       await reload()
     } catch (failure) {
       setError(hostText(failure?.message ?? String(failure)))

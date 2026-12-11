@@ -317,6 +317,7 @@ export async function runMachineChecks(checks = [], {
 export function assembleWorkerPrompt({
   ticket,
   assignment,
+  skills,
   entities,
   lessons,
   recoveryNote = '',
@@ -345,6 +346,10 @@ export function assembleWorkerPrompt({
 
   if (typeof recoveryNote === 'string' && recoveryNote.trim() !== '') {
     sections.push(`## Recovery Context\n${recoveryNote.trim()}`)
+  }
+
+  if (skills?.text) {
+    sections.push(`## Applicable Skills & SOP (Follow These Procedures)\n${skills.text}`)
   }
 
   if (Array.isArray(ticket.artifacts) && ticket.artifacts.length > 0) {
@@ -1312,6 +1317,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       ...(effect.payload?.workDir ? { workDir: effect.payload.workDir } : {}),
       ...(effect.payload?.model ? { model: effect.payload.model } : {}),
       ...(effect.payload?.profile ? { profile: effect.payload.profile } : {}),
+      ...(Array.isArray(effect.payload?.skills) && effect.payload.skills.length > 0 ? { skills: effect.payload.skills } : {}),
       ...(Array.isArray(effect.payload?.checks) ? { checks: effect.payload.checks } : {}),
     }
 
@@ -1555,11 +1561,17 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
     const matchText = [ticket.title, ticket.goal, ticket.mandate, assignment.prompt].filter(Boolean).join('\n')
     const entities = !ownerIsPrivate ? rt.memoryBridge?.matchEntities?.(matchText) : undefined
     const lessons = !ownerIsPrivate ? rt.memoryBridge?.matchLessons?.(matchText) : undefined
+    const skills = !ownerIsPrivate ? rt.ctrlSkills?.resolveSkillsForWorker?.({
+      explicitNames: Array.isArray(effect.payload?.skills) ? effect.payload.skills : [],
+      direction: typeof effect.payload?.profile === 'string' ? effect.payload.profile : '',
+      matchText,
+    }) : undefined
     const recoveryNote = typeof effect.payload?.recoveryNote === 'string' ? effect.payload.recoveryNote : ''
 
     const promptText = assembleWorkerPrompt({
       ticket,
       assignment,
+      skills,
       entities,
       lessons,
       recoveryNote,
@@ -1636,6 +1648,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
           ...(origPayload.requestedByBotId ? { requestedByBotId: origPayload.requestedByBotId } : {}),
           ...(origPayload.workDir ? { workDir: origPayload.workDir } : {}),
           ...(origPayload.model ? { model: origPayload.model } : {}),
+          ...(Array.isArray(origPayload.skills) && origPayload.skills.length > 0 ? { skills: origPayload.skills } : {}),
           ...(Array.isArray(origPayload.checks) ? { checks: origPayload.checks } : {}),
           recoveryNote,
           recoveredFromAssignmentId: interrupted.id,
@@ -1798,6 +1811,7 @@ export function install(rt) {
       model: { type: 'string', description: 'Optional provider/model ref to run this Worker on (highest priority).' },
       profile: { type: 'string', enum: MODEL_DIRECTIONS, description: `Optional task direction for recommended model selection (${MODEL_DIRECTIONS.join(', ')}).` },
       direction: { type: 'string', enum: MODEL_DIRECTIONS, description: 'Alias for profile (task direction for recommended model selection).' },
+      skills: { type: 'array', items: { type: 'string' }, description: 'Optional Skill names (e.g. ["ticket-dispatch-sop"]) to assemble into this Worker context.' },
       idempotency_key: { type: 'string', description: 'Optional deduplication key so repeated dispatch calls return the existing assignment.' },
       expected_revision: { type: 'integer', description: 'Optional optimistic lock revision check before dispatching.' },
     },
@@ -1863,6 +1877,10 @@ export function install(rt) {
         return `Invalid direction "${rawProfile}". Valid directions: ${MODEL_DIRECTIONS.join(', ')}.`
       }
 
+      const rawSkills = Array.isArray(args.skills)
+        ? [...new Set(args.skills.map(item => String(item ?? '').trim()).filter(Boolean))].slice(0, 5)
+        : []
+
       try {
         const res = rt.ticketQueue.submitAssignment({
           ticketId: ticket.id,
@@ -1876,6 +1894,7 @@ export function install(rt) {
             ...(workDir ? { workDir } : {}),
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(rawProfile ? { profile: rawProfile } : {}),
+            ...(rawSkills.length > 0 ? { skills: rawSkills } : {}),
           },
         })
         if (res.deduplicated) {
