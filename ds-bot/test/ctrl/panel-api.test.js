@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../../index.js'
 import { TICKET_MILESTONE_PRODUCER } from '../../src/host/ctrl/memory-bridge.js'
+import { createTicketStore } from '../../src/host/ctrl/tickets.js'
 import { fakeContext } from '../fake-ctx.js'
 
 const TEAM = {
@@ -269,4 +270,105 @@ test('ctrl-memory-read and ctrl-memory-save delegate to dshMemory.readMemoryDoc 
   assert.equal(immutErr.ok, false)
   assert.equal(immutErr.error.code, 'bot/invalid')
   assert.equal(existsSync(join(home, 'tickets.sqlite')), false)
+})
+
+test('channel state poll and ctrlLiveSummaries deduplicate getMorningBriefing/decisionCards/SQLite scans while keeping lazy tickets.sqlite (#44)', async (t) => {
+  const { rt, call, home } = createHarness(t)
+  let briefingCalls = 0
+  const origGetMorning = rt.memoryBridge.getMorningBriefing
+  rt.memoryBridge.getMorningBriefing = (opts) => {
+    briefingCalls += 1
+    return origGetMorning.call(rt.memoryBridge, opts)
+  }
+  const origListScheduled = rt.scheduledWorkflows.listWorkflows
+  let scheduledCalls = 0
+  rt.scheduledWorkflows.listWorkflows = () => {
+    scheduledCalls += 1
+    return origListScheduled()
+  }
+
+  // 1. State poll without tickets.sqlite: getMorningBriefing called once, scheduledWorkflows skipped, tickets.sqlite still absent
+  const stateRes = await call('state', {})
+  assert.equal(stateRes.ok, true)
+  assert.equal(briefingCalls, 1)
+  assert.equal(scheduledCalls, 0)
+  assert.equal(existsSync(join(home, 'tickets.sqlite')), false)
+
+  // 2. Compare ctrlLiveSummaries against ctrlInboxSummary + ctrlWorkflowsSummary
+  briefingCalls = 0
+  const fixedNow = Date.now() + 50
+  const combined = rt.ctrlLiveSummaries({ now: fixedNow })
+  assert.equal(briefingCalls, 1)
+  assert.equal(scheduledCalls, 0)
+  assert.deepEqual(combined.ctrlInbox, rt.ctrlInboxSummary())
+  assert.deepEqual(combined.ctrlWorkflows, rt.ctrlWorkflowsSummary(fixedNow))
+
+  // 3. Create an active waiting_user ticket + decision card, verify single SQLite store.list pass
+  const store = rt.openTicketStore()
+  store.create({
+    title: 'Perf Check Ticket',
+    goal: 'Verify single-pass summary',
+    ownerBotId: 'm1',
+    createdByBotId: 'm1',
+    status: 'waiting_user',
+    nextStep: 'Wait for user signoff',
+  })
+  rt.decisionCards.createCard({
+    title: 'Approve Release',
+    summary: 'Ready to cut build after benchmarks',
+    ownerBotId: 'm1',
+  })
+
+  let listCalls = 0
+  const origList = store.list
+  store.list = (opts) => {
+    listCalls += 1
+    return origList(opts)
+  }
+  briefingCalls = 0
+  const activeNow = Date.now() + 100
+  const activeCombined = rt.ctrlLiveSummaries({ now: activeNow })
+  assert.equal(briefingCalls, 1)
+  assert.equal(listCalls, 1)
+  assert.equal(scheduledCalls, 0)
+  assert.equal(activeCombined.ctrlInbox.counts.tickets, 1)
+  assert.equal(activeCombined.ctrlInbox.counts.decisions, 1)
+  assert.equal(activeCombined.ctrlWorkflows.activeCount, 1)
+  assert.deepEqual(activeCombined.ctrlInbox, rt.ctrlInboxSummary())
+  assert.deepEqual(activeCombined.ctrlWorkflows, rt.ctrlWorkflowsSummary(activeNow))
+})
+
+test('TicketStore ctrl_meta cache is strongly consistent across multiple SQLite connections via PRAGMA data_version (#44)', (t) => {
+  const { rt, home } = createHarness(t)
+  const dbPath = join(home, 'tickets.sqlite')
+
+  // Opening a card creates tickets.sqlite cleanly; second external connection modifies ctrl_meta directly
+  const card = rt.decisionCards.createCard({
+    title: 'Card V1',
+    summary: 'Initial summary on conn 1',
+    ownerBotId: 'm1',
+  })
+  assert.ok(card?.id)
+  assert.equal(rt.decisionCards.list({ status: 'pending' }).length, 1)
+
+  // Warm cache on connection 1 & verify caller mutation does not corrupt cached copy
+  const store1 = rt.openTicketStore()
+  store1.setMeta('sample:key', { nested: { count: 1 } }, 1000)
+  const readA = store1.getMeta('sample:key')
+  readA.nested.count = 999
+  assert.equal(store1.getMeta('sample:key').nested.count, 1)
+
+  // Mutate via external connection 2 -> PRAGMA data_version invalidates connection 1 cache immediately
+  const store2 = createTicketStore(dbPath)
+  try {
+    store2.setMeta('sample:key', { nested: { count: 42 } }, 2000)
+    const cards2 = store2.getMeta('decision-cards:list')
+    cards2[0].title = 'Card V2 External'
+    store2.setMeta('decision-cards:list', cards2, 2000)
+  } finally {
+    store2.close()
+  }
+
+  assert.equal(store1.getMeta('sample:key')?.nested?.count, 42)
+  assert.equal(rt.decisionCards.list({ status: 'pending' })[0]?.title, 'Card V2 External')
 })

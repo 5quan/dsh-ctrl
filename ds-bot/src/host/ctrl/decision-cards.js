@@ -122,10 +122,23 @@ function trimCards(cards) {
 }
 
 export function install(rt) {
+  let cachedStore = null
+  let cachedMetaVersion = ''
+  let cachedCards = null
+
   function loadCards() {
     if (!rt.hasTicketStore?.()) return []
     try {
-      return normalizeCards(rt.openTicketStore().getMeta(META_KEY))
+      const store = rt.openTicketStore()
+      const version = store.getMetaVersion?.() ?? ''
+      if (cachedStore === store && version && cachedMetaVersion === version && cachedCards !== null) {
+        return cachedCards
+      }
+      const cards = normalizeCards(store.getMeta(META_KEY))
+      cachedStore = store
+      cachedMetaVersion = store.getMetaVersion?.() ?? version
+      cachedCards = cards
+      return cards
     } catch {
       return []
     }
@@ -135,13 +148,16 @@ export function install(rt) {
     const cards = loadCards()
     const filtered = status ? cards.filter(c => c.status === status) : cards
     return filtered
+      .slice()
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
       .slice(0, limit)
+      .map(card => ({ ...card }))
   }
 
   function get(id) {
     if (!id) return undefined
-    return loadCards().find(c => c.id === id)
+    const found = loadCards().find(c => c.id === id)
+    return found ? { ...found } : undefined
   }
 
   function createCard({

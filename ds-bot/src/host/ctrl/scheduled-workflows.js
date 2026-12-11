@@ -143,17 +143,33 @@ export function install(rt) {
     return Array.isArray(saved) ? saved.filter(item => item && typeof item === 'object' && item.id).map(item => ({ ...item })) : []
   }
 
+  let cachedStore = null
+  let cachedMetaVersion = ''
+  let cachedWorkflows = null
+
   function loadWorkflows() {
     if (!rt.hasTicketStore?.()) return []
     try {
-      return normalizeWorkflows(rt.openTicketStore().getMeta(META_KEY))
+      const store = rt.openTicketStore()
+      const version = store.getMetaVersion?.() ?? ''
+      if (cachedStore === store && version && cachedMetaVersion === version && cachedWorkflows !== null) {
+        return cachedWorkflows
+      }
+      const list = normalizeWorkflows(store.getMeta(META_KEY))
+      cachedStore = store
+      cachedMetaVersion = store.getMetaVersion?.() ?? version
+      cachedWorkflows = list
+      return list
     } catch {
       return []
     }
   }
 
   function listWorkflows() {
-    return loadWorkflows().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    return loadWorkflows()
+      .slice()
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .map(item => ({ ...item }))
   }
 
   function resolveLiveSessionId(workflow) {

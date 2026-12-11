@@ -90,51 +90,55 @@ function collectPendingBuffer(rt) {
   }
 }
 
+function deriveAttentionTickets(rt, activeTickets, now = Date.now()) {
+  if (!Array.isArray(activeTickets) || activeTickets.length === 0) return []
+  const todayDate = rt.memoryBridge?.getCurrentLogicalDate?.() ?? ''
+  const endOfDay = endOfLogicalDayMs(todayDate, now)
+  const out = []
+  for (const ticket of activeTickets) {
+    const reasons = []
+    if (ticket.status === 'waiting_user') reasons.push('waiting_user')
+    if (ticket.deadline !== null && ticket.deadline !== undefined && ticket.deadline <= endOfDay) reasons.push('due')
+    if (ticket.status === 'review') reasons.push('review')
+    if (reasons.length === 0) continue
+    const ownerBot = ticket.ownerBotId ? rt.botOf?.(ticket.ownerBotId) : undefined
+    out.push({
+      id: ticket.id,
+      title: ticket.title,
+      status: ticket.status,
+      ownerBotId: ticket.ownerBotId,
+      ownerBotName: ownerBot?.name ?? ticket.ownerBotId ?? '',
+      deadline: ticket.deadline ?? null,
+      nextStep: ticket.nextStep ?? '',
+      waitingOn: ticket.waitingOn ?? '',
+      blockers: ticket.blockers ?? '',
+      revision: ticket.revision,
+      updatedAt: ticket.updatedAt ?? 0,
+      reasons,
+    })
+  }
+  const rankOf = (item) => (
+    item.reasons.includes('waiting_user') ? 0
+      : item.reasons.includes('due') ? 1
+        : 2
+  )
+  out.sort((a, b) => {
+    const ra = rankOf(a)
+    const rb = rankOf(b)
+    if (ra !== rb) return ra - rb
+    const da = a.deadline ?? Number.MAX_SAFE_INTEGER
+    const db = b.deadline ?? Number.MAX_SAFE_INTEGER
+    if (da !== db) return da - db
+    return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+  })
+  return out
+}
+
 function collectAttentionTickets(rt, now = Date.now()) {
   if (!rt.hasTicketStore?.()) return []
   try {
     const store = rt.openTicketStore()
-    const todayDate = rt.memoryBridge?.getCurrentLogicalDate?.() ?? ''
-    const endOfDay = endOfLogicalDayMs(todayDate, now)
-    const active = store.list({ activeOnly: true, limit: 100 })
-    const out = []
-    for (const ticket of active) {
-      const reasons = []
-      if (ticket.status === 'waiting_user') reasons.push('waiting_user')
-      if (ticket.deadline !== null && ticket.deadline !== undefined && ticket.deadline <= endOfDay) reasons.push('due')
-      if (ticket.status === 'review') reasons.push('review')
-      if (reasons.length === 0) continue
-      const ownerBot = ticket.ownerBotId ? rt.botOf?.(ticket.ownerBotId) : undefined
-      out.push({
-        id: ticket.id,
-        title: ticket.title,
-        status: ticket.status,
-        ownerBotId: ticket.ownerBotId,
-        ownerBotName: ownerBot?.name ?? ticket.ownerBotId ?? '',
-        deadline: ticket.deadline ?? null,
-        nextStep: ticket.nextStep ?? '',
-        waitingOn: ticket.waitingOn ?? '',
-        blockers: ticket.blockers ?? '',
-        revision: ticket.revision,
-        updatedAt: ticket.updatedAt ?? 0,
-        reasons,
-      })
-    }
-    const rankOf = (item) => (
-      item.reasons.includes('waiting_user') ? 0
-        : item.reasons.includes('due') ? 1
-          : 2
-    )
-    out.sort((a, b) => {
-      const ra = rankOf(a)
-      const rb = rankOf(b)
-      if (ra !== rb) return ra - rb
-      const da = a.deadline ?? Number.MAX_SAFE_INTEGER
-      const db = b.deadline ?? Number.MAX_SAFE_INTEGER
-      if (da !== db) return da - db
-      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
-    })
-    return out
+    return deriveAttentionTickets(rt, store.list({ activeOnly: true, limit: 100 }), now)
   } catch (error) {
     rt.warn?.('ds-bot: collectAttentionTickets failed: %s', error?.message ?? error)
     return []
@@ -549,6 +553,73 @@ export function install(rt) {
     }
   }
 
+  function collectMapsForWorkflows(store, rawApprovals, hasTickets) {
+    const latestByTicket = new Map()
+    if (hasTickets && store) {
+      const assignments = store.listAssignments({ limit: 100 })
+      for (const a of assignments) {
+        if (!latestByTicket.has(a.ticketId)) latestByTicket.set(a.ticketId, a)
+      }
+    }
+    const activeWorkers = Array.isArray(rt.workerExecutor?.listActiveWorkers?.())
+      ? rt.workerExecutor.listActiveWorkers()
+      : []
+    const activeByTicket = new Map()
+    for (const w of activeWorkers) {
+      if (w?.ticketId && !activeByTicket.has(w.ticketId)) activeByTicket.set(w.ticketId, w)
+    }
+    const approvalByTicket = new Map()
+    for (const ap of rawApprovals) {
+      if (ap?.ticketId && !approvalByTicket.has(ap.ticketId)) approvalByTicket.set(ap.ticketId, ap)
+    }
+    return { latestByTicket, activeByTicket, approvalByTicket }
+  }
+
+  function sortWorkflowItems(tickets, maps, now) {
+    const workflows = tickets.map(t => buildWorkflowItem(t, maps.latestByTicket, maps.activeByTicket, maps.approvalByTicket, now))
+    const stageRank = {
+      waiting_approval: 0,
+      waiting_user: 1,
+      reviewing: 2,
+      worker_running: 3,
+      blocked: 4,
+      queued: 5,
+    }
+    workflows.sort((a, b) => {
+      const ra = stageRank[a.stage] ?? 9
+      const rb = stageRank[b.stage] ?? 9
+      if (ra !== rb) return ra - rb
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    })
+    return workflows
+  }
+
+  function buildWorkflowsSummaryPayload(workflows, approvals, memoryPending, decisionCards) {
+    const runningCount = workflows.filter(w => w.stage === 'worker_running' || w.stage === 'reviewing').length
+    const waitingCount = workflows.filter(w => w.stage === 'waiting_approval' || w.stage === 'waiting_user' || w.stage === 'blocked').length
+    return {
+      activeCount: workflows.length,
+      runningCount,
+      waitingCount,
+      items: workflows.slice(0, 6).map(w => ({
+        id: w.id,
+        title: w.title,
+        stage: w.stage,
+        status: w.status,
+        ownerBotId: w.ownerBotId,
+        ownerBotName: w.ownerBotName,
+        elapsedMs: w.elapsedMs,
+        model: w.model,
+        tokenUsage: w.tokenUsage,
+        nextStep: w.nextStep,
+        waitingOn: w.waitingOn,
+      })),
+      approvals: approvals.slice(0, 2),
+      memoryPending: memoryPending.slice(0, 2),
+      decisionCards: decisionCards.slice(0, 2),
+    }
+  }
+
   function collectWorkflows(now = Date.now()) {
     const rawApprovals = Array.isArray(rt.approvalsView?.()) ? rt.approvalsView() : []
     const buffer = collectPendingBuffer(rt)
@@ -558,6 +629,7 @@ export function install(rt) {
     const scheduledWorkflows = Array.isArray(rt.scheduledWorkflows?.listWorkflows?.())
       ? rt.scheduledWorkflows.listWorkflows()
       : []
+    const approvals = rawApprovals.map(mapApprovalSummary)
     if (!rt.hasTicketStore?.()) {
       return {
         activeCount: 0,
@@ -565,7 +637,7 @@ export function install(rt) {
         waitingCount: 0,
         workflows: [],
         recentCompleted: [],
-        approvals: rawApprovals.map(mapApprovalSummary),
+        approvals,
         memoryPending: buffer.pending,
         decisionCards,
         scheduledWorkflows,
@@ -580,42 +652,9 @@ export function install(rt) {
       const recentCompletedRaw = allRecent
         .filter(t => t.status === 'done' || t.status === 'failed' || t.status === 'cancelled')
         .slice(0, 10)
-      const assignments = store.listAssignments({ limit: 100 })
-      const latestByTicket = new Map()
-      for (const a of assignments) {
-        if (!latestByTicket.has(a.ticketId)) latestByTicket.set(a.ticketId, a)
-      }
-
-      const activeWorkers = Array.isArray(rt.workerExecutor?.listActiveWorkers?.())
-        ? rt.workerExecutor.listActiveWorkers()
-        : []
-      const activeByTicket = new Map()
-      for (const w of activeWorkers) {
-        if (w?.ticketId && !activeByTicket.has(w.ticketId)) activeByTicket.set(w.ticketId, w)
-      }
-
-      const approvalByTicket = new Map()
-      for (const ap of rawApprovals) {
-        if (ap?.ticketId && !approvalByTicket.has(ap.ticketId)) approvalByTicket.set(ap.ticketId, ap)
-      }
-
-      const workflows = activeTickets.map(t => buildWorkflowItem(t, latestByTicket, activeByTicket, approvalByTicket, now))
-      const stageRank = {
-        waiting_approval: 0,
-        waiting_user: 1,
-        reviewing: 2,
-        worker_running: 3,
-        blocked: 4,
-        queued: 5,
-      }
-      workflows.sort((a, b) => {
-        const ra = stageRank[a.stage] ?? 9
-        const rb = stageRank[b.stage] ?? 9
-        if (ra !== rb) return ra - rb
-        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
-      })
-
-      const recentCompleted = recentCompletedRaw.map(t => buildWorkflowItem(t, latestByTicket, activeByTicket, approvalByTicket, now))
+      const maps = collectMapsForWorkflows(store, rawApprovals, activeTickets.length > 0 || recentCompletedRaw.length > 0)
+      const workflows = sortWorkflowItems(activeTickets, maps, now)
+      const recentCompleted = recentCompletedRaw.map(t => buildWorkflowItem(t, maps.latestByTicket, maps.activeByTicket, maps.approvalByTicket, now))
       const runningCount = workflows.filter(w => w.stage === 'worker_running' || w.stage === 'reviewing').length
       const waitingCount = workflows.filter(w => w.stage === 'waiting_approval' || w.stage === 'waiting_user' || w.stage === 'blocked').length
 
@@ -625,7 +664,7 @@ export function install(rt) {
         waitingCount,
         workflows,
         recentCompleted,
-        approvals: rawApprovals.map(mapApprovalSummary),
+        approvals,
         memoryPending: buffer.pending,
         decisionCards,
         scheduledWorkflows,
@@ -639,7 +678,7 @@ export function install(rt) {
         waitingCount: 0,
         workflows: [],
         recentCompleted: [],
-        approvals: rawApprovals.map(mapApprovalSummary),
+        approvals,
         memoryPending: buffer.pending,
         decisionCards,
         scheduledWorkflows,
@@ -649,27 +688,66 @@ export function install(rt) {
   }
 
   function ctrlWorkflowsSummary(now = Date.now()) {
-    const snapshot = collectWorkflows(now)
+    const rawApprovals = Array.isArray(rt.approvalsView?.()) ? rt.approvalsView() : []
+    const buffer = collectPendingBuffer(rt)
+    const decisionCards = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
+      ? rt.decisionCards.list({ status: 'pending' })
+      : []
+    const approvals = rawApprovals.map(mapApprovalSummary)
+    let workflows = []
+    if (rt.hasTicketStore?.()) {
+      try {
+        const store = rt.openTicketStore()
+        const activeTickets = store.list({ activeOnly: true, limit: 50 })
+        if (activeTickets.length > 0) {
+          const maps = collectMapsForWorkflows(store, rawApprovals, true)
+          workflows = sortWorkflowItems(activeTickets, maps, now)
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: ctrlWorkflowsSummary failed: %s', error?.message ?? error)
+      }
+    }
+    return buildWorkflowsSummaryPayload(workflows, approvals, buffer.pending, decisionCards)
+  }
+
+  function ctrlLiveSummaries({ now = Date.now(), approvals: passedApprovals } = {}) {
+    const rawApprovals = Array.isArray(passedApprovals)
+      ? passedApprovals
+      : (Array.isArray(rt.approvalsView?.()) ? rt.approvalsView() : [])
+    const buffer = collectPendingBuffer(rt)
+    const decisions = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
+      ? rt.decisionCards.list({ status: 'pending' })
+      : []
+    const approvals = rawApprovals.map(mapApprovalSummary)
+
+    let attentionTickets = []
+    let workflows = []
+    if (rt.hasTicketStore?.()) {
+      try {
+        const store = rt.openTicketStore()
+        const activeTickets = store.list({ activeOnly: true, limit: 100 })
+        if (activeTickets.length > 0) {
+          attentionTickets = deriveAttentionTickets(rt, activeTickets, now)
+          const maps = collectMapsForWorkflows(store, rawApprovals, true)
+          workflows = sortWorkflowItems(activeTickets.slice(0, 50), maps, now)
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: ctrlLiveSummaries failed: %s', error?.message ?? error)
+      }
+    }
+
+    const counts = {
+      approvals: rawApprovals.length,
+      tickets: attentionTickets.length,
+      memory: buffer.totalPending,
+      decisions: decisions.length,
+    }
     return {
-      activeCount: snapshot.activeCount,
-      runningCount: snapshot.runningCount,
-      waitingCount: snapshot.waitingCount,
-      items: snapshot.workflows.slice(0, 6).map(w => ({
-        id: w.id,
-        title: w.title,
-        stage: w.stage,
-        status: w.status,
-        ownerBotId: w.ownerBotId,
-        ownerBotName: w.ownerBotName,
-        elapsedMs: w.elapsedMs,
-        model: w.model,
-        tokenUsage: w.tokenUsage,
-        nextStep: w.nextStep,
-        waitingOn: w.waitingOn,
-      })),
-      approvals: snapshot.approvals.slice(0, 2),
-      memoryPending: snapshot.memoryPending.slice(0, 2),
-      decisionCards: snapshot.decisionCards.slice(0, 2),
+      ctrlInbox: {
+        total: counts.approvals + counts.tickets + counts.memory + counts.decisions,
+        counts,
+      },
+      ctrlWorkflows: buildWorkflowsSummaryPayload(workflows, approvals, buffer.pending, decisions),
     }
   }
 
@@ -757,6 +835,7 @@ export function install(rt) {
   Object.assign(rt, {
     ctrlInboxSummary,
     ctrlWorkflowsSummary,
+    ctrlLiveSummaries,
     ticketUsageMap,
     ctrlEndpoint,
   })
