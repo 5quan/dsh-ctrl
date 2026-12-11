@@ -321,6 +321,39 @@ function buildChiefMailNotice(event) {
   return lines.join('\n')
 }
 
+const DEFAULT_SPECULATIVE_PATTERNS = [
+  /(?:明天|明日|周[一二三四五六日天]|下周|\bmeeting\b|\bcalendar\b|\breview\b|\bissue\b|\bpull request\b|\bpr\b|讨论|会议|调研|方案|报价|评审)/i,
+]
+
+export function shouldRunSpeculativePrework(rawEvent = {}, { enabled = false, patterns = [] } = {}) {
+  const event = normalizeEvent(rawEvent)
+  if (rawEvent?.speculative === true) return true
+  if (enabled === false) return false
+  if (event.source === 'calendar' || event.source === 'github' || event.source === 'issue' || event.source === 'pr') {
+    return true
+  }
+  const combined = `${event.subject}\n${event.text}`
+  const customList = Array.isArray(patterns) && patterns.length > 0 ? patterns : []
+  if (customList.some(pat => matchesPattern(combined, pat))) return true
+  if (enabled === true && DEFAULT_SPECULATIVE_PATTERNS.some(re => re.test(combined))) return true
+  return false
+}
+
+function buildSpeculativePrompt(event) {
+  return [
+    '[Speculative Pre-Work · Read-Only Research]',
+    `Incoming ${event.source.toUpperCase()} event requires proactive background preparation:`,
+    event.sender ? `From: ${event.sender}` : '',
+    event.subject ? `Subject: ${event.subject}` : '',
+    event.text ? `\nContent:\n${event.text.slice(0, 3000)}` : '',
+    '\nTask (STRICTLY read-only): Inspect relevant workspace files and call `memory_search` to pull past decisions/lessons on this topic.',
+    'End with `ticket_report` (`status: "review"`) whose `summary` contains a concise JSON decision card block:',
+    '```json',
+    '{"title": "...", "summary": "核心发现与上次踩坑要点", "options": [{"id": "opt_a", "label": "方案A：...", "action": "draft_reply", "detail": "..."}, {"id": "opt_b", "label": "方案B：...", "action": "create_ticket", "detail": "..."}, {"id": "dismiss", "label": "暂不处理", "action": "dismiss"}], "recommendedOptionId": "opt_a", "evidence": ["chat://... or file"]}',
+    '```',
+  ].filter(Boolean).join('\n')
+}
+
 export function createEventRouter(rt, overrides = {}) {
   const ctrlConfig = rt.config?.ctrl ?? {}
   const mailEnabled = overrides.mailEnabled ?? (ctrlConfig.mailEventPollEnabled !== false)
@@ -329,6 +362,10 @@ export function createEventRouter(rt, overrides = {}) {
   const dedupTtlMs = positiveInt(overrides.dedupTtlMs ?? ctrlConfig.eventDedupTtlMs, DEFAULT_DEDUP_TTL_MS)
   const customNoisePatterns = Array.isArray(overrides.noisePatterns ?? ctrlConfig.eventNoisePatterns)
     ? (overrides.noisePatterns ?? ctrlConfig.eventNoisePatterns)
+    : []
+  const speculativeEnabled = overrides.speculativePreworkEnabled ?? (ctrlConfig.speculativePreworkEnabled === true)
+  const speculativePatterns = Array.isArray(overrides.speculativePatterns ?? ctrlConfig.speculativePreworkPatterns)
+    ? (overrides.speculativePatterns ?? ctrlConfig.speculativePreworkPatterns)
     : []
   const clock = overrides.clock ?? { now: () => Date.now() }
 
@@ -453,6 +490,53 @@ export function createEventRouter(rt, overrides = {}) {
     if (noise.isNoise) {
       rememberFingerprint(fingerprint, now)
       return { handled: true, action: 'dropped_noise', reason: noise.reason, fingerprint }
+    }
+
+    if (
+      shouldRunSpeculativePrework(rawEvent, { enabled: speculativeEnabled, patterns: speculativePatterns })
+      && typeof rt.ticketQueue?.submitAssignment === 'function'
+    ) {
+      const targetBotId = event.targetBotId ?? rt.state?.mainBotIds?.[0]
+      if (targetBotId && rt.botOf?.(targetBotId)) {
+        try {
+          const store = rt.openTicketStore()
+          const titleBase = event.subject || event.text.slice(0, 60) || `${event.source} pre-work`
+          const ticket = store.create({
+            title: `[预调研] ${titleBase}`.slice(0, 120),
+            goal: `Speculative read-only pre-work for inbound ${event.source} event from ${event.sender || 'external'}`,
+            mandate: 'read_only',
+            ownerBotId: targetBotId,
+            createdByBotId: targetBotId,
+            status: 'in_progress',
+            nextStep: 'speculative_prework',
+          })
+          rememberFingerprint(fingerprint, now)
+          const submitted = rt.ticketQueue.submitAssignment({
+            ticketId: ticket.id,
+            priority: 'normal',
+            triggerKind: 'speculative_prework',
+            triggerRef: fingerprint ?? event.source,
+            prompt: buildSpeculativePrompt(event),
+            ...(fingerprint ? { idempotencyKey: `speculative:${fingerprint}` } : {}),
+            extraPayload: {
+              triggerKind: 'speculative_prework',
+              eventSource: event.source,
+              ...(event.channel ? { eventChannel: event.channel } : {}),
+              ...(event.sender ? { eventSender: event.sender } : {}),
+              ...(event.subject ? { eventSubject: event.subject } : {}),
+            },
+          })
+          return {
+            handled: true,
+            action: 'dispatched_speculative_prework',
+            ticketId: ticket.id,
+            assignmentId: submitted?.assignment?.id ?? '',
+            fingerprint,
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: speculative pre-work dispatch failed: %s', error?.message ?? error)
+        }
+      }
     }
 
     rememberFingerprint(fingerprint, now)

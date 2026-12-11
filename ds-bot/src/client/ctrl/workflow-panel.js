@@ -52,10 +52,6 @@ export function CtrlWorkflowDock({ useRoster, actions }) {
   const approvals = Array.isArray(wf?.approvals) ? wf.approvals : []
   const memoryPending = Array.isArray(wf?.memoryPending) ? wf.memoryPending : []
 
-  if (!summary.hasActive && approvals.length === 0 && memoryPending.length === 0) {
-    return null
-  }
-
   const answerApproval = async (id, choice) => {
     setBusyId(id)
     try {
@@ -80,6 +76,22 @@ export function CtrlWorkflowDock({ useRoster, actions }) {
     } finally {
       setBusyId('')
     }
+  }
+
+  const resolveDecision = async (id, optionId) => {
+    setBusyId(id)
+    try {
+      await actions.ctrlDecisionResolve(id, optionId)
+    } catch (error) {
+      actions.reportError?.(error, 'ctrl-decision-resolve')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const decisionCards = Array.isArray(wf?.decisionCards) ? wf.decisionCards : []
+  if (!summary.hasActive && approvals.length === 0 && memoryPending.length === 0 && decisionCards.length === 0) {
+    return null
   }
 
   const lead = summary.lead
@@ -111,7 +123,22 @@ export function CtrlWorkflowDock({ useRoster, actions }) {
         h('span', { className: 'bt-ctrl-inline-text' }, item.content)),
       h('div', { className: 'bt-ctrl-actions' },
         h('button', { type: 'button', className: 'bt-ctrl-btn-primary bt-ctrl-btn-xs', disabled: busyId === item.id, onClick: () => void confirmMemory(item.id, true) }, ct('入库', 'Accept')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busyId === item.id, onClick: () => void confirmMemory(item.id, false) }, ct('驳回', 'Reject'))))))
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busyId === item.id, onClick: () => void confirmMemory(item.id, false) }, ct('驳回', 'Reject'))))),
+    decisionCards.slice(0, 1).map(card => h('div', { key: card.id, className: 'bt-ctrl-dc-card' },
+      h('div', { className: 'bt-ctrl-dc-head' },
+        h('span', { className: 'bt-ctrl-tag', 'data-tone': 'accent' }, ct('预调研决策', 'Pre-work')),
+        h('span', { className: 'bt-ctrl-dc-title' }, card.title)),
+      h('div', { className: 'bt-ctrl-meta' }, card.summary),
+      h('div', { className: 'bt-ctrl-actions' },
+        (card.options ?? []).map(opt => h('button', {
+          key: opt.id,
+          type: 'button',
+          className: opt.action === 'dismiss'
+            ? 'bt-soft bt-soft-sm'
+            : (opt.id === card.recommendedOptionId ? 'bt-ctrl-btn-primary bt-ctrl-btn-xs' : 'bt-soft bt-soft-sm'),
+          disabled: busyId === card.id,
+          onClick: () => void resolveDecision(card.id, opt.id),
+        }, opt.label))))))
 }
 
 function WorkflowSteps({ stage }) {
@@ -177,11 +204,25 @@ export function CtrlWorkflowDialog({ roster, actions, leaving = false }) {
     }
   }
 
+  const handleDecision = async (id, optionId) => {
+    setBusyId(id)
+    setError('')
+    try {
+      await actions.ctrlDecisionResolve(id, optionId)
+      await reload()
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)))
+    } finally {
+      setBusyId('')
+    }
+  }
+
   const workflows = data?.workflows ?? []
   const recentCompleted = data?.recentCompleted ?? []
   const approvals = data?.approvals ?? []
   const memoryPending = data?.memoryPending ?? []
-  const attentionCount = approvals.length + memoryPending.length
+  const decisionCards = data?.decisionCards ?? []
+  const attentionCount = approvals.length + memoryPending.length + decisionCards.length
 
   const renderWorkflowCard = (item, completed = false) => {
     const meta = stageMeta(completed ? item.status : item.stage)
@@ -279,7 +320,24 @@ export function CtrlWorkflowDialog({ roster, actions, leaving = false }) {
                       h('div', { className: 'bt-ctrl-actions' },
                         h('button', { type: 'button', className: 'bt-ctrl-btn-primary', disabled: busyId === item.id, onClick: () => void handleMemory(item.id, true) }, ct('批准并落盘', 'Accept & commit')),
                         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busyId === item.id, onClick: () => void handleMemory(item.id, false) }, ct('驳回', 'Reject')))),
-                    h('div', { className: 'bt-ctrl-meta' }, item.content)))))
+                    h('div', { className: 'bt-ctrl-meta' }, item.content))),
+                  decisionCards.map(card => h('div', { key: card.id, className: 'bt-ctrl-dc-card' },
+                    h('div', { className: 'bt-ctrl-card-head' },
+                      h('div', { className: 'bt-ctrl-tags' },
+                        h('span', { className: 'bt-ctrl-tag', 'data-tone': 'accent' }, ct('预调研决策卡', 'Decision card')),
+                        card.eventSource ? h('span', { className: 'bt-ctrl-note' }, card.eventSource) : null)),
+                    h('div', { className: 'bt-ctrl-card-title' }, card.title),
+                    h('div', { className: 'bt-ctrl-meta' }, card.summary),
+                    h('div', { className: 'bt-ctrl-actions' },
+                      (card.options ?? []).map(opt => h('button', {
+                        key: opt.id,
+                        type: 'button',
+                        className: opt.action === 'dismiss'
+                          ? 'bt-soft bt-soft-sm'
+                          : (opt.id === card.recommendedOptionId ? 'bt-ctrl-btn-primary' : 'bt-soft bt-soft-sm'),
+                        disabled: busyId === card.id,
+                        onClick: () => void handleDecision(card.id, opt.id),
+                      }, opt.label)))))))
               : (recentCompleted.length === 0
                 ? h('div', { className: 'bt-ctrl-empty' }, ct('暂无近期已完成工作流记录。', 'No recently completed workflows.'))
                 : h('div', { className: 'bt-ctrl-list' }, recentCompleted.map(w => renderWorkflowCard(w, true)))))))

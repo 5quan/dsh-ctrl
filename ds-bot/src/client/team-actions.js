@@ -69,6 +69,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     ctrlMemoryConfirm: payload => after(call('ctrl-memory-confirm', payload)),
     ctrlInbox: () => call('ctrl-inbox'),
     ctrlWorkflows: () => call('ctrl-workflows'),
+    ctrlDecisionResolve: (id, optionId) => after(call('ctrl-decision-resolve', { id, optionId })),
     ctrlTicketUsage: ticketId => call('ctrl-ticket-usage', { ...(ticketId ? { ticketId } : {}), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     ctrlModelsGet: () => call('ctrl-models-get'),
     ctrlModelsSet: payload => call('ctrl-models-set', payload),

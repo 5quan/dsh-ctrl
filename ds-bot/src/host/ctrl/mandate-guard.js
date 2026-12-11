@@ -606,6 +606,24 @@ function collectCandidatePaths(toolName, args, cmd) {
   return paths
 }
 
+export function isReadOnlyMandate(mandate) {
+  return parseMandatePolicy(mandate).readOnly === true
+}
+
+export function isToolAllowedInReadOnly(toolName) {
+  const cleanTool = String(toolName ?? '').trim()
+  if (!cleanTool) return false
+  if (ALWAYS_ALLOWED_TOOLS.has(cleanTool)) return true
+  if (isShellTool(cleanTool)) return false
+  if (WRITE_MUTATING_TOOLS.has(cleanTool)) return false
+  if (OUTBOUND_TOOL_PREFIXES.test(cleanTool) || OUTBOUND_TOOL_SUFFIXES.test(cleanTool)) return false
+  if (HTTP_REQUEST_TOOLS.has(cleanTool)) return false
+  if (cleanTool.startsWith('memory_')) {
+    return isReadOnlyToolName(cleanTool) || READ_ONLY_TOOL_PREFIXES.test(cleanTool) || cleanTool === 'memory_search' || cleanTool === 'memory_read_context' || cleanTool === 'memory_journal_read'
+  }
+  return isReadOnlyToolName(cleanTool)
+}
+
 export function evaluateMandateCall({ toolName, args, mandate, policy: providedPolicy, workDir = '' }) {
   const cleanTool = String(toolName ?? '').trim()
   if (ALWAYS_ALLOWED_TOOLS.has(cleanTool)) {

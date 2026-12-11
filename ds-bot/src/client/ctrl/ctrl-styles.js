@@ -73,6 +73,9 @@ export const CTRL_CSS = `
 .bt-ctrl-wf-step{display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink-3);font-size:11px;font-weight:500}
 .bt-ctrl-wf-step.is-done{background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:var(--bt-green)}
 .bt-ctrl-wf-step.is-active{background:var(--bt-accent-soft);color:var(--bt-accent);font-weight:600}
+.bt-ctrl-dc-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:.5px solid color-mix(in srgb,var(--bt-accent) 32%,var(--bt-line-2));border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 5%,var(--bt-card))}
+.bt-ctrl-dc-head{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-ctrl-dc-title{font-size:13px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ctrl-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
 .bt-ctrl-section-head h3{margin:0;font-size:12.5px;font-weight:600;color:var(--bt-ink-2);text-transform:none}
 .bt-ctrl-empty{padding:28px 16px;text-align:center;color:var(--bt-ink-3);font-size:13px}

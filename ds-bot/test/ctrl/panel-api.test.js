@@ -95,7 +95,7 @@ test('panel API degrades gracefully without dshMemory and preserves lazy tickets
 
   const state = (await call('state')).value
   assert.equal(state.dshMemory, false)
-  assert.deepEqual(state.ctrlInbox, { total: 0, counts: { approvals: 0, tickets: 0, memory: 0 } })
+  assert.deepEqual(state.ctrlInbox, { total: 0, counts: { approvals: 0, tickets: 0, memory: 0, decisions: 0 } })
 
   const overview = (await call('ctrl-memory-overview')).value
   assert.deepEqual(overview, { available: false })
@@ -119,7 +119,7 @@ test('ctrl-memory overview, read, save, confirm enforce validation and immutabil
   const state = (await call('state')).value
   assert.equal(state.dshMemory, true)
   // Auto milestone note from TICKET_MILESTONE_PRODUCER is filtered out, leaving 1 pending item.
-  assert.deepEqual(state.ctrlInbox, { total: 1, counts: { approvals: 0, tickets: 0, memory: 1 } })
+  assert.deepEqual(state.ctrlInbox, { total: 1, counts: { approvals: 0, tickets: 0, memory: 1, decisions: 0 } })
 
   const overview = (await call('ctrl-memory-overview')).value
   assert.equal(overview.available, true)
@@ -182,7 +182,7 @@ test('ctrl-inbox aggregates and prioritizes approvals, attention tickets, and pe
 
   const inbox = (await call('ctrl-inbox')).value
   assert.equal(inbox.total, 5)
-  assert.deepEqual(inbox.counts, { approvals: 1, tickets: 3, memory: 1 })
+  assert.deepEqual(inbox.counts, { approvals: 1, tickets: 3, memory: 1, decisions: 0 })
   assert.equal(inbox.approvals[0].tool, 'bash')
   assert.deepEqual(inbox.tickets.map(item => item.title), ['Need Decision', 'Due Today', 'Pending Review'])
   assert.deepEqual(inbox.tickets[0].reasons, ['waiting_user'])
