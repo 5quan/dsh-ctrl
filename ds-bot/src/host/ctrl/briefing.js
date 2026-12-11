@@ -7,7 +7,15 @@ import { REPLY_KIND } from '../constants.js'
 import { output } from '../tools.js'
 import { TICKET_MILESTONE_PRODUCER } from './memory-bridge.js'
 
-const ACTION_ENUM = ['get', 'confirm', 'dismiss']
+const ACTION_ENUM = [
+  'get',
+  'confirm',
+  'dismiss',
+  'commitments',
+  'add_commitment',
+  'close_commitment',
+  'dismiss_commitment',
+]
 const BRIEFING_SOURCE_KIND = 'dsh-ctrl/briefing'
 
 function stripAutoMilestoneNotes(memory) {
@@ -20,9 +28,10 @@ function stripAutoMilestoneNotes(memory) {
   const yesterdayHasContent = Boolean(memory.yesterday?.highlights?.hasContent)
   const commitmentAttention = (memory.commitments?.totalAttention ?? 0) > 0
   const hasDrift = Boolean(memory.goalDrift?.driftDetected)
+  const hasRolloverAlerts = Array.isArray(memory.rolloverAlerts) && memory.rolloverAlerts.length > 0
   return {
     ...memory,
-    hasContent: yesterdayHasContent || filtered.length > 0 || approved.length > 0 || commitmentAttention || hasDrift,
+    hasContent: yesterdayHasContent || filtered.length > 0 || approved.length > 0 || commitmentAttention || hasDrift || hasRolloverAlerts,
     buffer: {
       ...memory.buffer,
       pending: filtered,
@@ -63,7 +72,11 @@ function formatUnifiedMarkdown({ date, memory, tickets }) {
 
   if (memory) {
     if (memory.yesterday) {
-      lines.push('', `### 昨日日报亮点（${memory.yesterday.date}）`)
+      const yDiff = typeof memory.yesterday.diffDays === 'number' ? memory.yesterday.diffDays : 1
+      const yHeading = yDiff > 1
+        ? `### 最近日报亮点（${memory.yesterday.date} · ${yDiff} 天前）`
+        : `### 昨日日报亮点（${memory.yesterday.date}）`
+      lines.push('', yHeading)
       const h = memory.yesterday.highlights ?? {}
       if (h.decisions?.length > 0) {
         lines.push('**做出的决定**：', ...h.decisions.map(item => `- ${item}`))
@@ -80,6 +93,21 @@ function formatUnifiedMarkdown({ date, memory, tickets }) {
       if (!h.hasContent) {
         lines.push('- （昨日日报无重点摘要）')
       }
+    }
+
+    const rolloverAlerts = Array.isArray(memory.rolloverAlerts) ? memory.rolloverAlerts : []
+    if (rolloverAlerts.length > 0) {
+      lines.push('', `### 待补跑 / 异常日结提醒（${rolloverAlerts.length} 天）`)
+      for (const alert of rolloverAlerts) {
+        const statusLabel = alert.status === 'failed'
+          ? `日结失败${alert.errorKind ? `·${alert.errorKind}` : ''}`
+          : alert.status === 'running'
+            ? '上次中断待回收'
+            : '待补跑日结'
+        const reason = alert.error ? `：${String(alert.error).slice(0, 120)}` : ''
+        lines.push(`- [${alert.logicalDate}] ${statusLabel}${reason}`)
+      }
+      lines.push('- 说明：后台已启用就绪追赶，也可直接调用 `memory_digest_now({ date })` 立即补跑。')
     }
 
     const pending = memory.buffer?.pending ?? []
@@ -225,7 +253,7 @@ export function install(rt) {
     approveIds = [],
     rejectIds = [],
     reason,
-    settleNow = false,
+    settleNow = true,
     scope = 'default',
     date,
     sessionId,
@@ -257,7 +285,7 @@ export function install(rt) {
     if (pendingCount > 0 || needsTicketAction) {
       parts.push(
         '建议用单个低摩擦的 `show_view` 交互卡片（若不可用则用 `ask_user`）展示以上待确认记忆条目与待拍板/到期工单；'
-        + '收到用户选择后，调用 `ctrl_briefing`（`action: "confirm"`, 传入 `approve_ids` / `reject_ids` 与可选 `settle_now: true`）或 `ticket_update` 完成过账。',
+        + '收到用户选择后，调用 `ctrl_briefing`（`action: "confirm"`, 传入 `approve_ids` / `reject_ids`，默认立即落盘生效，仅需延后时传 `settle_now: false`）或 `ticket_update` 完成过账。',
       )
     }
     return parts.join('\n\n')
@@ -304,14 +332,19 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'ctrl_briefing',
-    description: 'Read today\'s unified morning briefing (merging dsh-memory highlights/pending buffer items with due, waiting_user, and review Tickets), batch-confirm memory buffer items, or dismiss today\'s briefing.',
+    description: 'Single Chief entrypoint for daily unified morning briefing (memory highlights, rollover alerts, pending buffer items, commitment radar, goal drift audit, and due/waiting_user/review Tickets), confirming buffer items (auto-settled immediately by default), or managing open-loop commitments.',
     parameters: {
-      action: { type: 'string', required: true, enum: ACTION_ENUM, description: 'Operation: "get" reads current unified briefing; "confirm" approves/rejects pending memory buffer entries; "dismiss" marks today\'s briefing delivered.' },
+      action: { type: 'string', required: true, enum: ACTION_ENUM, description: 'Operation: "get", "confirm", "dismiss", or commitment radar actions ("commitments", "add_commitment", "close_commitment", "dismiss_commitment").' },
       date: { type: 'string', description: 'Optional logical date (YYYY-MM-DD).' },
       approve_ids: { type: 'array', items: { type: 'string' }, description: 'Buffer entry IDs to approve (for action="confirm").' },
       reject_ids: { type: 'array', items: { type: 'string' }, description: 'Buffer entry IDs to reject (for action="confirm").' },
       reason: { type: 'string', description: 'Optional confirmation or rejection reason.' },
-      settle_now: { type: 'boolean', description: 'Immediately settle approved buffer items into PROFILE.md / entities / lessons.' },
+      settle_now: { type: 'boolean', description: 'Defaults to true on confirm — immediately settles approved items into PROFILE.md / entities / lessons; pass false to defer until daily rollover.' },
+      commitment_summary: { type: 'string', description: 'Commitment description when action="add_commitment".' },
+      due_date: { type: 'string', description: 'Optional YYYY-MM-DD deadline when action="add_commitment".' },
+      owner: { type: 'string', enum: ['user', 'assistant', 'other'], description: 'Commitment owner when action="add_commitment".' },
+      counterparty: { type: 'string', description: 'Optional counterparty when action="add_commitment".' },
+      commitment_ids: { type: 'array', items: { type: 'string' }, description: 'Commitment IDs (cmt_*) for close_commitment / dismiss_commitment.' },
     },
     output,
     async execute(args, exec) {
@@ -330,6 +363,49 @@ export function install(rt) {
       }
       const readOnly = rt.readOnly?.()
       if (readOnly !== undefined) return `Cannot update briefing: ${readOnly}`
+      if (args.action === 'commitments') {
+        if (!rt.memoryBridge?.isAvailable?.()) {
+          return 'Commitment radar is unavailable: dshMemory service is not active.'
+        }
+        const items = rt.memoryBridge.listCommitments({
+          scope: 'default',
+          statuses: ['open'],
+          todayDate: args.date,
+        })
+        if (items.length === 0) return 'No open commitments.'
+        return [
+          `Open commitments (${items.length}):`,
+          ...items.map(c => `- [${c.id}] (${c.urgency}${c.dueDate ? `, due=${c.dueDate}` : ''}, owner=${c.owner}) ${c.summary}${c.anchor ? ` [${c.anchor}]` : ''}`),
+        ].join('\n')
+      }
+      if (args.action === 'add_commitment') {
+        if (!rt.memoryBridge?.isAvailable?.()) {
+          return 'Commitment radar is unavailable: dshMemory service is not active.'
+        }
+        const res = rt.memoryBridge.upsertCommitment({
+          scope: 'default',
+          owner: args.owner || 'user',
+          counterparty: args.counterparty || '',
+          summary: args.commitment_summary || '',
+          dueDate: args.due_date || null,
+          source: 'ctrl-briefing',
+        })
+        if (!res?.ok) return `Failed to add commitment: ${res?.reason ?? 'unknown error'}.`
+        return res.duplicate
+          ? `Matched existing open commitment ${res.item.id}: ${res.item.summary}`
+          : `Added commitment ${res.item.id}: ${res.item.summary}${res.item.dueDate ? ` (due ${res.item.dueDate})` : ''}`
+      }
+      if (args.action === 'close_commitment' || args.action === 'dismiss_commitment') {
+        if (!rt.memoryBridge?.isAvailable?.()) {
+          return 'Commitment radar is unavailable: dshMemory service is not active.'
+        }
+        const nextStatus = args.action === 'close_commitment' ? 'done' : 'dismissed'
+        const res = rt.memoryBridge.updateCommitmentStatus(args.commitment_ids, nextStatus, {
+          scope: 'default',
+          reason: args.reason || '',
+        })
+        return `Updated ${res.updated.length} commitment(s) to "${nextStatus}" (${res.updated.join(', ') || 'none'})${res.notFound.length > 0 ? `; not found: ${res.notFound.join(', ')}` : ''}.`
+      }
       if (args.action === 'dismiss') {
         const res = markDelivered({ date: args.date, sessionId: exec.agent?.id })
         return `Dismissed unified briefing for ${res.date}.`
@@ -342,7 +418,7 @@ export function install(rt) {
           approveIds: args.approve_ids,
           rejectIds: args.reject_ids,
           reason: args.reason,
-          settleNow: args.settle_now === true,
+          settleNow: args.settle_now !== false,
           date: args.date,
           sessionId: exec.agent?.id,
         })
