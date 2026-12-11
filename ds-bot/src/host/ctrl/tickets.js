@@ -1250,6 +1250,12 @@ export function install(rt) {
               sessionId: exec.agent?.id,
             })
           } catch {}
+          try {
+            rt.skillDistiller?.distillCompletedTicket?.({
+              ticket: updated,
+              artifacts: updated.artifacts,
+            })
+          } catch {}
         }
         if (typeof args.retrospective === 'string' && args.retrospective.trim() !== '') {
           if (updated.status !== 'done' && updated.status !== 'failed') {
