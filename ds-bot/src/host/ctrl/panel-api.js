@@ -326,6 +326,22 @@ export function install(rt) {
       return { available: false, exists: false, content: '', editable: false }
     }
     const kind = String(body.kind ?? '').trim()
+    const svc = rt.memoryBridge.getService()
+    if (typeof svc?.readMemoryDoc === 'function') {
+      try {
+        const res = svc.readMemoryDoc({ kind, key: body.key })
+        return {
+          available: true,
+          kind: res?.kind ?? kind,
+          key: res?.key ?? '',
+          exists: Boolean(res?.exists),
+          content: typeof res?.content === 'string' ? res.content : '',
+          editable: res?.editable !== false && kind !== 'journal',
+        }
+      } catch (error) {
+        throw invalid(error?.message ?? String(error))
+      }
+    }
     const target = resolveMemoryTarget(kind, body.key, { writable: false })
     if (target.filePath) {
       const read = safeReadUtf8(target.filePath)
@@ -340,7 +356,6 @@ export function install(rt) {
         }
       }
     }
-    const svc = rt.memoryBridge.getService()
     if (kind === 'entity' && typeof svc?.getEntity === 'function') {
       const ent = svc.getEntity(target.key)
       if (ent?.raw !== undefined) {
@@ -368,6 +383,21 @@ export function install(rt) {
       throw invalid('dsh-memory service is not available.')
     }
     const kind = String(body.kind ?? '').trim()
+    const svc = rt.memoryBridge.getService()
+    if (typeof svc?.saveMemoryDoc === 'function') {
+      try {
+        const res = svc.saveMemoryDoc({ kind, key: body.key, content: body.content })
+        return {
+          ok: res?.ok !== false,
+          kind: res?.kind ?? kind,
+          key: res?.key ?? '',
+          chars: res?.chars ?? String(body.content ?? '').length,
+          ...(res?.snapshotsInvalidated !== undefined ? { snapshotsInvalidated: res.snapshotsInvalidated } : {}),
+        }
+      } catch (error) {
+        throw invalid(error?.message ?? String(error))
+      }
+    }
     const target = resolveMemoryTarget(kind, body.key, { writable: true })
     if (!target.filePath) {
       throw invalid('dsh-memory home directory is not configured.')

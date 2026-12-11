@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -390,4 +390,25 @@ test('ctrl_briefing defaults settle_now to true, shows honest diffDays & rollove
   assert.match(listed, /cmt_1/)
   const closed = await ctrlBriefing.execute({ action: 'close_commitment', commitment_ids: ['cmt_1'] }, { agent: chiefAgent })
   assert.match(closed, /Updated 1 commitment\(s\) to "done"/)
+})
+
+test('zero-ticket morning briefing delivery and confirm preserve lazy tickets.sqlite invariant (I2)', async (t) => {
+  const mem = createFakeMemory({
+    date: '2026-12-11',
+    pending: [{ id: 'buf_lazy', logical_date: '2026-12-10', source_type: 'explicit', target: 'profile', content: 'Keep lazy store' }],
+  })
+  const { home, run, rt, preStepListener } = startTeam(t, { services: { dshMemory: mem.service } })
+
+  const userMsg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '早上好' }] }
+  const decision = await preStepListener()({ agent: { id: 'm1' }, step: 1, messages: [userMsg] }, async () => ({ kind: 'enter', messages: [userMsg] }))
+  assert.equal(decision.messages.length, 2)
+  assert.equal(decision.messages[0].source.kind, 'dsh-ctrl/briefing')
+  assert.equal(rt.hasTicketStore(), false)
+  assert.equal(existsSync(join(home, 'tickets.sqlite')), false)
+
+  await run('ctrl_briefing', { action: 'confirm', approve_ids: ['buf_lazy'] }, 'm1')
+  await run('ctrl_briefing', { action: 'dismiss', date: '2026-12-11' }, 'm1')
+  assert.equal(rt.hasTicketStore(), false)
+  assert.equal(existsSync(join(home, 'tickets.sqlite')), false)
+  assert.equal(mem.isDelivered(), true)
 })

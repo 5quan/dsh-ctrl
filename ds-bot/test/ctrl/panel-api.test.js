@@ -201,3 +201,72 @@ test('ctrl-inbox aggregates and prioritizes approvals, attention tickets, and pe
   await call('approval-answer', { id: inbox.approvals[0].id, choice: 'allow' })
   assert.equal(await approvalPromise, 'allowed-once')
 })
+
+test('ctrl-memory-read and ctrl-memory-save delegate to dshMemory.readMemoryDoc / saveMemoryDoc when provided (I1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-panel-delegate-'))
+  const memHome = mkdtempSync(join(tmpdir(), 'ds-bot-panel-mem-delegate-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  const readCalls = []
+  const saveCalls = []
+  const dshMemory = {
+    contractVersion: 1,
+    home: memHome,
+    getCurrentLogicalDate: () => '2026-12-11',
+    readMemoryDoc: ({ kind, key }) => {
+      readCalls.push({ kind, key })
+      if (key === '../leak') throw Object.assign(new Error('Invalid entity key.'), { code: 'INVALID_ARGUMENT' })
+      return { kind, key: key ?? '', exists: true, content: `# Mock ${kind}`, editable: kind !== 'journal' }
+    },
+    saveMemoryDoc: ({ kind, key, content }) => {
+      saveCalls.push({ kind, key, content })
+      if (content.includes('sk-secret-')) {
+        throw Object.assign(new Error('Refused to store potential secret'), { code: 'SECRET_DETECTED' })
+      }
+      if (kind === 'journal') {
+        throw Object.assign(new Error('Daily journals are immutable'), { code: 'IMMUTABLE_DOCUMENT' })
+      }
+      return { ok: true, kind, key: key ?? '', chars: content.length, snapshotsInvalidated: true }
+    },
+  }
+
+  const ctx = fakeContext()
+  ctx.get = name => (name === 'dshMemory' ? dshMemory : undefined)
+  let route
+  ctx.connection.fetch.register = (options) => { route = options; return () => {} }
+  createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    rmSync(memHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+
+  const call = async (endpoint, payload = {}) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
+
+  const rd = (await call('ctrl-memory-read', { kind: 'entity', key: 'srv-a' })).value
+  assert.equal(rd.content, '# Mock entity')
+  assert.equal(readCalls.length, 1)
+
+  const wr = (await call('ctrl-memory-save', { kind: 'entity', key: 'srv-a', content: '# Server A\n- safe' })).value
+  assert.equal(wr.ok, true)
+  assert.equal(wr.snapshotsInvalidated, true)
+  assert.equal(saveCalls.length, 1)
+  // Must NOT write directly to memHome when delegated to dshMemory.saveMemoryDoc
+  assert.equal(existsSync(join(memHome, 'entities', 'srv-a.md')), false)
+
+  const guardErr = await call('ctrl-memory-save', { kind: 'profile', content: 'key=sk-secret-1234567890' })
+  assert.equal(guardErr.ok, false)
+  assert.equal(guardErr.error.code, 'bot/invalid')
+  assert.match(guardErr.error.message, /secret/)
+
+  const immutErr = await call('ctrl-memory-save', { kind: 'journal', key: '2026-12-11', content: 'hack' })
+  assert.equal(immutErr.ok, false)
+  assert.equal(immutErr.error.code, 'bot/invalid')
+  assert.equal(existsSync(join(home, 'tickets.sqlite')), false)
+})

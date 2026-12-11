@@ -17,6 +17,7 @@ export const ASSIGNMENT_STATUSES = ['pending', 'running', 'ended', 'interrupted'
 export const ACTIVE_ASSIGNMENT_STATUSES = ['pending', 'running']
 export const ASSIGNMENT_PRIORITIES = ['normal', 'human']
 export const EFFECT_STATUSES = ['pending', 'running', 'done', 'dead']
+export const DEFAULT_EFFECT_LEASE_MS = 10 * 60_000
 
 export const TICKET_TRANSITIONS = Object.freeze({
   open: ['in_progress', 'waiting_user', 'blocked', 'review', 'done', 'failed', 'cancelled'],
@@ -333,6 +334,20 @@ export function createTicketStore(dbPath) {
     const cleanKey = cleanText(key, 'meta key', 200, { required: true })
     stmtSetMeta.run(cleanKey, JSON.stringify(value), now)
     return value
+  }
+
+  function updateMeta(key, updaterFn, now = Date.now()) {
+    const cleanKey = cleanText(key, 'meta key', 200, { required: true })
+    if (typeof updaterFn !== 'function') {
+      throw new Error('updateMeta requires an updater function.')
+    }
+    return inTransaction(() => {
+      const current = getMeta(cleanKey)
+      const next = updaterFn(current)
+      if (next === undefined) return current
+      stmtSetMeta.run(cleanKey, JSON.stringify(next), now)
+      return next
+    })
   }
 
   function create({
@@ -779,7 +794,7 @@ export function createTicketStore(dbPath) {
     return db.prepare(sql).all(...args, safeLimit).map(rowToEffect)
   }
 
-  function claimDueEffects({ now = Date.now(), limit = 20, kinds } = {}) {
+  function claimDueEffects({ now = Date.now(), limit = 20, kinds, leaseMs = DEFAULT_EFFECT_LEASE_MS } = {}) {
     if (Array.isArray(kinds) && kinds.length === 0) return []
     const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 20
     const where = ["status = 'pending'", 'next_run_at <= ?']
@@ -789,6 +804,33 @@ export function createTicketStore(dbPath) {
       args.push(...kinds.map(k => String(k)))
     }
     return inTransaction(() => {
+      if (Number.isFinite(leaseMs) && leaseMs > 0) {
+        const cleanLeaseMs = Math.trunc(leaseMs)
+        const cutoff = now - cleanLeaseMs
+        const leaseWhere = ["status = 'running'", 'updated_at <= ?']
+        const leaseArgs = [cutoff]
+        if (Array.isArray(kinds)) {
+          leaseWhere.push(`kind IN (${kinds.map(() => '?').join(', ')})`)
+          leaseArgs.push(...kinds.map(k => String(k)))
+        }
+        const staleRows = db.prepare(
+          `SELECT id, attempts, max_attempts, next_run_at FROM effects WHERE ${leaseWhere.join(' AND ')} ORDER BY updated_at ASC`,
+        ).all(...leaseArgs)
+        const msg = `Effect lease expired after ${cleanLeaseMs}ms.`
+        for (const stale of staleRows) {
+          const nextAttempts = (stale.attempts ?? 0) + 1
+          const isDead = nextAttempts >= (stale.max_attempts ?? 5)
+          stmtFailEffect.run(
+            isDead ? 'dead' : 'pending',
+            nextAttempts,
+            isDead ? stale.next_run_at : now,
+            msg,
+            isDead ? now : null,
+            now,
+            stale.id,
+          )
+        }
+      }
       const rows = db.prepare(
         `SELECT id FROM effects WHERE ${where.join(' AND ')} ORDER BY next_run_at ASC, created_at ASC LIMIT ?`,
       ).all(...args, safeLimit)
@@ -977,6 +1019,7 @@ export function createTicketStore(dbPath) {
     recoverInterrupted,
     getMeta,
     setMeta,
+    updateMeta,
     close: () => { db.close() },
   }
 }
