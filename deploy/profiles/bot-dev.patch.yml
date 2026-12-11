@@ -1,8 +1,8 @@
 # 示例配置：Windows 本地 `bot-dev` Profile 双插件联调（dsh-ctrl + dsh-memory）
 #
-# 1. 挂载两个本地平级插件到独立调试 Profile `bot-dev`：
-#    dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/ds-bot
-#    dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-memory
+# 1. 挂载 Monorepo 内的两个本地平级插件到独立调试 Profile `bot-dev`：
+#    dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/packages/dsh-ctrl
+#    dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/packages/dsh-memory
 #
 # 2. 将下方配置合并到 `C:\Users\<user>\.dsh\profiles\bot-dev\cordis.patch.yml`：
 #    - 关闭 `ds-bot` 原生 `memory` 与 `learning`，由独立平级插件 `dsh-memory` 统一接管记忆与避坑沉淀。

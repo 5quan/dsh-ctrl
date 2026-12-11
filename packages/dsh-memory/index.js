@@ -181,6 +181,7 @@ export function createMemoryRuntime(ctx, rawConfig = {}, deps = {}) {
     bufferApi,
     entityApi,
     lessonApi,
+    journalApi,
     briefingApi,
     onboardingApi,
     commitmentsApi,

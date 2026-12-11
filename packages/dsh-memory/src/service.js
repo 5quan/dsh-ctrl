@@ -61,6 +61,7 @@ export function createPublicService({
   bufferApi,
   entityApi,
   lessonApi,
+  journalApi,
   briefingApi,
   onboardingApi,
   commitmentsApi,
@@ -415,6 +416,56 @@ export function createPublicService({
     }
   }
 
+  function getMemoryOverview({ scope = 'default', excludeProducers = [] } = {}) {
+    const profileDoc = readMemoryDoc({ kind: 'profile' })
+    const entities = listEntities().map(ent => ({
+      slug: String(ent.slug ?? ''),
+      name: String(ent.name ?? ent.slug ?? ''),
+      type: String(ent.type ?? 'general'),
+      status: String(ent.status ?? 'active'),
+      aliases: Array.isArray(ent.aliases) ? [...ent.aliases] : [],
+      factCount: Array.isArray(ent.facts) ? ent.facts.length : 0,
+    }))
+    const lessons = listLessons().map(les => ({
+      slug: String(les.slug ?? ''),
+      name: String(les.name ?? les.slug ?? ''),
+      status: String(les.status ?? 'active'),
+      tags: Array.isArray(les.tags) ? [...les.tags] : [],
+      triggers: Array.isArray(les.triggers) ? [...les.triggers] : [],
+      entryCount: Array.isArray(les.entries) ? les.entries.length : 0,
+    }))
+    const dates = journalApi ? journalApi.listJournalDates(config.home).slice().reverse() : []
+    const latestDate = dates[0] ?? null
+    const latestContent = latestDate && journalApi ? journalApi.readJournal(config.home, latestDate) : ''
+    const briefing = briefingApi?.getMorningBriefing?.({ scope, excludeProducers })
+    const pending = Array.isArray(briefing?.buffer?.pending) ? briefing.buffer.pending : []
+    const approved = Array.isArray(briefing?.buffer?.approved) ? briefing.buffer.approved : []
+
+    return {
+      available: true,
+      logicalDate: getCurrentLogicalDate(),
+      home: config.home,
+      profile: {
+        exists: Boolean(profileDoc.exists),
+        content: profileDoc.content,
+        chars: profileDoc.content.length,
+      },
+      entities,
+      lessons,
+      journals: {
+        dates,
+        latestDate,
+        latestContent,
+      },
+      buffer: {
+        pending,
+        approved,
+        totalPending: pending.length,
+        totalApproved: approved.length,
+      },
+    }
+  }
+
   return Object.freeze({
     contractVersion: 1,
     serviceName: SERVICE_NAME,
@@ -422,6 +473,7 @@ export function createPublicService({
     home: config.home,
     getCurrentLogicalDate,
     getMorningBriefing,
+    getMemoryOverview,
     markBriefingDelivered,
     confirmBufferItems,
     matchEntities,

@@ -297,6 +297,12 @@ test('unified briefing renders Commitment Radar and Goal Drift Audit from dshMem
         date: '2026-12-10',
         hasContent: true,
         alreadyDelivered: false,
+        sectionsMarkdown: [
+          '### 昨日日报亮点\n- （暂无历史日报）',
+          '### 待确认记忆缓冲区（待确认 0 条 / 已批准待落盘 0 条）\n- （当前无待处理缓冲条目）',
+          '### 承诺雷达（未闭环 2 项 · 需关注 1 项）\n- [已逾期] `c1`（Alice） 周三前回复架构评审意见（我, 记录于 2026-12-07 [email#42]）',
+          '### 目标偏航审计（2026-12-10 · 近 7 天）\n- **核心目标**：上线记忆与预调研闭环\n- **近期实际重心**：70% 精力在调部署脚本\n- **观察**：本周主线投入不足，存在明显偏航。\n- **建议拍板**：暂停外围折腾，先收口核心功能测试。',
+        ].join('\n\n'),
         markdown: '### 今日重点',
         buffer: { pending: [], approved: [] },
         commitments: {

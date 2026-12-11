@@ -1,35 +1,13 @@
 // Control-plane API endpoints for P3-1 (R-4.1):
-// - Serves `dshMemory` panel overview/read/save/confirm endpoints (`ctrl-memory-*`).
+// - Delegates all memory overview/read/save/confirm endpoints (`ctrl-memory-*`) to `dshMemory`.
 // - Aggregates "Needs Attention" inbox (`approvals` + attention `tickets` + pending memory buffer).
 // - Preserves `tickets.sqlite` lazy-creation invariant when no tickets exist yet.
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
 import { TICKET_MILESTONE_PRODUCER } from './memory-bridge.js'
 
-const SAVE_CONTENT_MAX = 200_000
-const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}$/
 const JOURNAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 const invalid = (message) => Object.assign(new Error(message), { code: 'bot/invalid' })
 const notFound = (message) => Object.assign(new Error(message), { code: 'bot/not-found' })
-
-function atomicWriteSync(filePath, content) {
-  const dir = dirname(filePath)
-  mkdirSync(dir, { recursive: true })
-  const tmpPath = join(dir, `.tmp.${process.pid}.${randomUUID().slice(0, 8)}`)
-  writeFileSync(tmpPath, content, 'utf8')
-  renameSync(tmpPath, filePath)
-}
-
-function safeReadUtf8(filePath) {
-  try {
-    return { exists: true, content: readFileSync(filePath, 'utf8') }
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { exists: false, content: '' }
-    throw error
-  }
-}
 
 function isAutoMilestoneNote(item) {
   return item?.target === 'note' && item?.producer === TICKET_MILESTONE_PRODUCER
@@ -43,42 +21,14 @@ function endOfLogicalDayMs(dateStr, now = Date.now()) {
   return Number.isNaN(parsed) ? now : Math.max(parsed, now)
 }
 
-function assertCleanSlug(rawKey, kind) {
-  const key = typeof rawKey === 'string' ? rawKey.trim() : ''
-  if (!key || key.includes('..') || key.includes('/') || key.includes('\\') || key.includes('\0') || !SLUG_RE.test(key)) {
-    throw invalid(`Invalid ${kind} key.`)
-  }
-  return key
-}
-
-function resolveInside(baseDir, fileName) {
-  const root = resolve(baseDir)
-  const target = resolve(root, fileName)
-  if (!target.startsWith(`${root}${sep}`)) {
-    throw invalid('Path escapes memory directory.')
-  }
-  return target
-}
-
-function listJournalDatesDesc(home) {
-  if (!home) return []
-  const dir = join(home, 'journals')
-  if (!existsSync(dir)) return []
-  try {
-    return readdirSync(dir)
-      .filter(name => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
-      .map(name => name.slice(0, -3))
-      .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
-  } catch {
-    return []
-  }
-}
-
 function collectPendingBuffer(rt) {
   if (!rt.memoryBridge?.isAvailable?.()) {
     return { pending: [], approved: [], totalPending: 0, totalApproved: 0 }
   }
-  const briefing = rt.memoryBridge.getMorningBriefing?.({ scope: 'default' })
+  const briefing = rt.memoryBridge.getMorningBriefing?.({
+    scope: 'default',
+    excludeProducers: [TICKET_MILESTONE_PRODUCER],
+  })
   const rawPending = Array.isArray(briefing?.buffer?.pending) ? briefing.buffer.pending : []
   const pending = rawPending.filter(item => !isAutoMilestoneNote(item))
   const approved = Array.isArray(briefing?.buffer?.approved) ? briefing.buffer.approved : []
@@ -221,108 +171,18 @@ export function install(rt) {
     return { bySession, tickets, assignments }
   }
 
-  function getMemoryHome() {
-    const svc = rt.memoryBridge?.getService?.()
-    return typeof svc?.home === 'string' ? svc.home.trim() : ''
-  }
-
-  function resolveMemoryTarget(kind, key, { writable = false } = {}) {
-    const home = getMemoryHome()
-    if (kind === 'profile') {
-      return {
-        home,
-        key: '',
-        filePath: home ? resolve(home, 'PROFILE.md') : '',
-      }
-    }
-    if (kind === 'entity') {
-      const slug = assertCleanSlug(key, 'entity')
-      return {
-        home,
-        key: slug,
-        filePath: home ? resolveInside(join(home, 'entities'), `${slug}.md`) : '',
-      }
-    }
-    if (kind === 'lesson') {
-      const slug = assertCleanSlug(key, 'lesson')
-      return {
-        home,
-        key: slug,
-        filePath: home ? resolveInside(join(home, 'lessons'), `${slug}.md`) : '',
-      }
-    }
-    if (kind === 'journal') {
-      if (writable) throw invalid('Daily journals are immutable and cannot be edited directly.')
-      const date = typeof key === 'string' ? key.trim() : ''
-      if (!JOURNAL_DATE_RE.test(date)) throw invalid('Journal key must be YYYY-MM-DD.')
-      return {
-        home,
-        key: date,
-        filePath: home ? resolveInside(join(home, 'journals'), `${date}.md`) : '',
-      }
-    }
-    throw invalid(`Unsupported memory kind "${kind}".`)
-  }
-
   function memoryOverview() {
     if (!rt.memoryBridge?.isAvailable?.()) {
       return { available: false }
     }
     const svc = rt.memoryBridge.getService()
-    const home = getMemoryHome()
-    const logicalDate = rt.memoryBridge.getCurrentLogicalDate?.() ?? ''
-    const profileRead = home ? safeReadUtf8(resolve(home, 'PROFILE.md')) : { exists: false, content: '' }
-
-    const rawEntities = typeof svc?.listEntities === 'function' ? svc.listEntities() : []
-    const entities = Array.isArray(rawEntities)
-      ? rawEntities.map(ent => ({
-        slug: String(ent.slug ?? ''),
-        name: String(ent.name ?? ent.slug ?? ''),
-        type: String(ent.type ?? 'general'),
-        status: String(ent.status ?? 'active'),
-        aliases: Array.isArray(ent.aliases) ? ent.aliases : [],
-        factCount: Array.isArray(ent.facts) ? ent.facts.length : 0,
-      }))
-      : []
-
-    const rawLessons = typeof svc?.listLessons === 'function' ? svc.listLessons() : []
-    const lessons = Array.isArray(rawLessons)
-      ? rawLessons.map(les => ({
-        slug: String(les.slug ?? ''),
-        name: String(les.name ?? les.slug ?? ''),
-        status: String(les.status ?? 'active'),
-        tags: Array.isArray(les.tags) ? les.tags : [],
-        triggers: Array.isArray(les.triggers) ? les.triggers : [],
-        entryCount: Array.isArray(les.entries) ? les.entries.length : 0,
-      }))
-      : []
-
-    const dates = listJournalDatesDesc(home)
-    const latestDate = dates[0] ?? null
-    const latestRead = latestDate && home
-      ? safeReadUtf8(resolveInside(join(home, 'journals'), `${latestDate}.md`))
-      : { exists: false, content: '' }
-
-    const buffer = collectPendingBuffer(rt)
-
-    return {
-      available: true,
-      logicalDate,
-      home,
-      profile: {
-        exists: profileRead.exists,
-        content: profileRead.content,
-        chars: profileRead.content.length,
-      },
-      entities,
-      lessons,
-      journals: {
-        dates,
-        latestDate,
-        latestContent: latestRead.content,
-      },
-      buffer,
+    if (typeof svc?.getMemoryOverview !== 'function') {
+      throw invalid('dsh-memory service does not support getMemoryOverview.')
     }
+    return svc.getMemoryOverview({
+      scope: 'default',
+      excludeProducers: [TICKET_MILESTONE_PRODUCER],
+    })
   }
 
   function memoryRead(body = {}) {
@@ -331,54 +191,21 @@ export function install(rt) {
     }
     const kind = String(body.kind ?? '').trim()
     const svc = rt.memoryBridge.getService()
-    if (typeof svc?.readMemoryDoc === 'function') {
-      try {
-        const res = svc.readMemoryDoc({ kind, key: body.key })
-        return {
-          available: true,
-          kind: res?.kind ?? kind,
-          key: res?.key ?? '',
-          exists: Boolean(res?.exists),
-          content: typeof res?.content === 'string' ? res.content : '',
-          editable: res?.editable !== false && kind !== 'journal',
-        }
-      } catch (error) {
-        throw invalid(error?.message ?? String(error))
-      }
+    if (typeof svc?.readMemoryDoc !== 'function') {
+      throw invalid('dsh-memory service does not support readMemoryDoc.')
     }
-    const target = resolveMemoryTarget(kind, body.key, { writable: false })
-    if (target.filePath) {
-      const read = safeReadUtf8(target.filePath)
-      if (read.exists) {
-        return {
-          available: true,
-          kind,
-          key: target.key,
-          exists: true,
-          content: read.content,
-          editable: kind !== 'journal',
-        }
+    try {
+      const res = svc.readMemoryDoc({ kind, key: body.key })
+      return {
+        available: true,
+        kind: res?.kind ?? kind,
+        key: res?.key ?? '',
+        exists: Boolean(res?.exists),
+        content: typeof res?.content === 'string' ? res.content : '',
+        editable: res?.editable !== false && kind !== 'journal',
       }
-    }
-    if (kind === 'entity' && typeof svc?.getEntity === 'function') {
-      const ent = svc.getEntity(target.key)
-      if (ent?.raw !== undefined) {
-        return { available: true, kind, key: target.key, exists: true, content: ent.raw, editable: true }
-      }
-    }
-    if (kind === 'lesson' && typeof svc?.getLesson === 'function') {
-      const les = svc.getLesson(target.key)
-      if (les?.raw !== undefined) {
-        return { available: true, kind, key: target.key, exists: true, content: les.raw, editable: true }
-      }
-    }
-    return {
-      available: true,
-      kind,
-      key: target.key,
-      exists: false,
-      content: '',
-      editable: kind !== 'journal',
+    } catch (error) {
+      throw invalid(error?.message ?? String(error))
     }
   }
 
@@ -388,36 +215,20 @@ export function install(rt) {
     }
     const kind = String(body.kind ?? '').trim()
     const svc = rt.memoryBridge.getService()
-    if (typeof svc?.saveMemoryDoc === 'function') {
-      try {
-        const res = svc.saveMemoryDoc({ kind, key: body.key, content: body.content })
-        return {
-          ok: res?.ok !== false,
-          kind: res?.kind ?? kind,
-          key: res?.key ?? '',
-          chars: res?.chars ?? String(body.content ?? '').length,
-          ...(res?.snapshotsInvalidated !== undefined ? { snapshotsInvalidated: res.snapshotsInvalidated } : {}),
-        }
-      } catch (error) {
-        throw invalid(error?.message ?? String(error))
+    if (typeof svc?.saveMemoryDoc !== 'function') {
+      throw invalid('dsh-memory service does not support saveMemoryDoc.')
+    }
+    try {
+      const res = svc.saveMemoryDoc({ kind, key: body.key, content: body.content })
+      return {
+        ok: res?.ok !== false,
+        kind: res?.kind ?? kind,
+        key: res?.key ?? '',
+        chars: res?.chars ?? String(body.content ?? '').length,
+        ...(res?.snapshotsInvalidated !== undefined ? { snapshotsInvalidated: res.snapshotsInvalidated } : {}),
       }
-    }
-    const target = resolveMemoryTarget(kind, body.key, { writable: true })
-    if (!target.filePath) {
-      throw invalid('dsh-memory home directory is not configured.')
-    }
-    if (typeof body.content !== 'string') {
-      throw invalid('content must be a string.')
-    }
-    if (body.content.length > SAVE_CONTENT_MAX) {
-      throw invalid(`content must be at most ${SAVE_CONTENT_MAX} characters.`)
-    }
-    atomicWriteSync(target.filePath, body.content)
-    return {
-      ok: true,
-      kind,
-      key: target.key,
-      chars: body.content.length,
+    } catch (error) {
+      throw invalid(error?.message ?? String(error))
     }
   }
 

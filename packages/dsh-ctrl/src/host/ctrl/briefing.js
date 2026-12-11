@@ -67,110 +67,52 @@ function formatDeadline(ms) {
   return ms === null || ms === undefined ? '' : new Date(ms).toISOString()
 }
 
-function formatUnifiedMarkdown({ date, memory, tickets }) {
-  const lines = [`# ${date} 每日综合晨报`]
-
-  if (memory) {
-    if (memory.yesterday) {
-      const yDiff = typeof memory.yesterday.diffDays === 'number' ? memory.yesterday.diffDays : 1
-      const yHeading = yDiff > 1
-        ? `### 最近日报亮点（${memory.yesterday.date} · ${yDiff} 天前）`
-        : `### 昨日日报亮点（${memory.yesterday.date}）`
-      lines.push('', yHeading)
-      const h = memory.yesterday.highlights ?? {}
-      if (h.decisions?.length > 0) {
-        lines.push('**做出的决定**：', ...h.decisions.map(item => `- ${item}`))
-      }
-      if (h.lessons?.length > 0) {
-        lines.push('**纠正与教训**：', ...h.lessons.map(item => `- ${item}`))
-      }
-      if (h.openQuestions?.length > 0) {
-        lines.push('**悬而未决的问题**：', ...h.openQuestions.map(item => `- ${item}`))
-      }
-      if (h.happened?.length > 0 && !(h.decisions?.length > 0) && !(h.lessons?.length > 0)) {
-        lines.push('**发生了什么**：', ...h.happened.map(item => `- ${item}`))
-      }
-      if (!h.hasContent) {
-        lines.push('- （昨日日报无重点摘要）')
-      }
-    }
-
-    const rolloverAlerts = Array.isArray(memory.rolloverAlerts) ? memory.rolloverAlerts : []
-    if (rolloverAlerts.length > 0) {
-      lines.push('', `### 待补跑 / 异常日结提醒（${rolloverAlerts.length} 天）`)
-      for (const alert of rolloverAlerts) {
-        const statusLabel = alert.status === 'failed'
-          ? `日结失败${alert.errorKind ? `·${alert.errorKind}` : ''}`
-          : alert.status === 'running'
-            ? '上次中断待回收'
-            : '待补跑日结'
-        const reason = alert.error ? `：${String(alert.error).slice(0, 120)}` : ''
-        lines.push(`- [${alert.logicalDate}] ${statusLabel}${reason}`)
-      }
-      lines.push('- 说明：后台已启用就绪追赶，也可直接调用 `memory_digest_now({ date })` 立即补跑。')
-    }
-
-    const pending = memory.buffer?.pending ?? []
-    const approved = memory.buffer?.approved ?? []
-    lines.push('', `### 待确认记忆缓冲区（待确认 ${pending.length} 条 / 已批准待落盘 ${approved.length} 条）`)
-    if (pending.length === 0 && approved.length === 0) {
-      lines.push('- （当前无待处理缓冲条目）')
-    } else {
-      for (const item of pending) {
-        lines.push(`- [待确认] \`${item.id}\` (${item.logical_date} · ${item.source_type} -> ${item.target}) ${item.content}`)
-      }
-      for (const item of approved) {
-        lines.push(`- [已批准待落盘] \`${item.id}\` (${item.logical_date} · ${item.source_type} -> ${item.target}) ${item.content}`)
-      }
-    }
-
-    const commitments = memory.commitments?.open ?? []
-    const attentionCommitments = memory.commitments?.attention ?? []
-    if (attentionCommitments.length > 0 || commitments.length > 0) {
-      const shown = attentionCommitments.length > 0 ? attentionCommitments.slice(0, 6) : commitments.slice(0, 4)
-      lines.push('', `### 承诺雷达（未闭环 ${commitments.length} 项 · 需关注 ${attentionCommitments.length} 项）`)
-      for (const c of shown) {
-        const badge = c.urgency === 'overdue' ? '[已逾期]' : c.urgency === 'due_soon' ? `[临近截止 ${c.dueDate}]` : c.urgency === 'stale' ? '[沉睡待闭环]' : '[未闭环]'
-        lines.push(`- ${badge} \`${c.id}\` ${c.summary}（${c.owner}, ${c.sourceDate}）`)
-      }
-    }
-
-    if (memory.goalDrift?.driftDetected) {
-      lines.push('', `### 目标偏航审计（${memory.goalDrift.auditDate} · 近 ${memory.goalDrift.windowDays} 天）`)
-      if (memory.goalDrift.coreGoals?.length > 0) lines.push(`- **核心目标**：${memory.goalDrift.coreGoals.join('；')}`)
-      if (memory.goalDrift.actualFocus?.length > 0) lines.push(`- **近期重心**：${memory.goalDrift.actualFocus.join('；')}`)
-      lines.push(`- **观察**：${memory.goalDrift.summary}`)
-      if (memory.goalDrift.recommendation) lines.push(`- **建议**：${memory.goalDrift.recommendation}`)
+function formatTicketBriefingLines(tickets) {
+  if (!tickets.hasAttention && tickets.otherActiveCount <= 0) return ''
+  const lines = ['### 今日关注工单（Tickets）']
+  if (tickets.due.length > 0) {
+    lines.push(`**今日到期 / 已逾期 (${tickets.due.length})**：`)
+    for (const t of tickets.due) {
+      lines.push(`- [${t.id}] (${t.status}, rev ${t.revision}) ${t.title} — due: ${formatDeadline(t.deadline)}`)
     }
   }
-
-  if (tickets.hasAttention || tickets.otherActiveCount > 0) {
-    lines.push('', '### 今日关注工单（Tickets）')
-    if (tickets.due.length > 0) {
-      lines.push(`**今日到期 / 已逾期 (${tickets.due.length})**：`)
-      for (const t of tickets.due) {
-        lines.push(`- [${t.id}] (${t.status}, rev ${t.revision}) ${t.title} — due: ${formatDeadline(t.deadline)}`)
-      }
-    }
-    if (tickets.waitingUser.length > 0) {
-      lines.push(`**等待你拍板 (waiting_user · ${tickets.waitingUser.length})**：`)
-      for (const t of tickets.waitingUser) {
-        const extra = [t.waitingOn ? `waiting: ${t.waitingOn}` : '', t.nextStep ? `next: ${t.nextStep}` : ''].filter(Boolean).join(' · ')
-        lines.push(`- [${t.id}] (rev ${t.revision}) ${t.title}${extra ? ` · ${extra}` : ''}`)
-      }
-    }
-    if (tickets.review.length > 0) {
-      lines.push(`**等待验收 (review · ${tickets.review.length})**：`)
-      for (const t of tickets.review) {
-        lines.push(`- [${t.id}] (rev ${t.revision}) ${t.title}${t.nextStep ? ` · next: ${t.nextStep}` : ''}`)
-      }
-    }
-    if (tickets.otherActiveCount > 0) {
-      lines.push(`- （另有 ${tickets.otherActiveCount} 条进行中/待办工单，可调用 \`ticket_list\` 查看）`)
+  if (tickets.waitingUser.length > 0) {
+    lines.push(`**等待你拍板 (waiting_user · ${tickets.waitingUser.length})**：`)
+    for (const t of tickets.waitingUser) {
+      const extra = [t.waitingOn ? `waiting: ${t.waitingOn}` : '', t.nextStep ? `next: ${t.nextStep}` : ''].filter(Boolean).join(' · ')
+      lines.push(`- [${t.id}] (rev ${t.revision}) ${t.title}${extra ? ` · ${extra}` : ''}`)
     }
   }
-
+  if (tickets.review.length > 0) {
+    lines.push(`**等待验收 (review · ${tickets.review.length})**：`)
+    for (const t of tickets.review) {
+      lines.push(`- [${t.id}] (rev ${t.revision}) ${t.title}${t.nextStep ? ` · next: ${t.nextStep}` : ''}`)
+    }
+  }
+  if (tickets.otherActiveCount > 0) {
+    lines.push(`- （另有 ${tickets.otherActiveCount} 条进行中/待办工单，可调用 \`ticket_list\` 查看）`)
+  }
   return lines.join('\n')
+}
+
+function extractMemorySections(memory) {
+  if (!memory) return ''
+  if (typeof memory.sectionsMarkdown === 'string' && memory.sectionsMarkdown.trim() !== '') {
+    return memory.sectionsMarkdown.trim()
+  }
+  if (typeof memory.markdown === 'string' && memory.markdown.trim() !== '') {
+    return memory.markdown.replace(/^#\s+[^\r\n]+(?:\r?\n)+/, '').trim()
+  }
+  return ''
+}
+
+function formatUnifiedMarkdown({ date, memory, tickets }) {
+  const parts = [`# ${date} 每日综合晨报`]
+  const memoryBody = extractMemorySections(memory)
+  if (memoryBody) parts.push(memoryBody)
+  const ticketsBody = formatTicketBriefingLines(tickets)
+  if (ticketsBody) parts.push(ticketsBody)
+  return parts.join('\n\n')
 }
 
 export function install(rt) {
@@ -215,7 +157,11 @@ export function install(rt) {
 
   function getUnifiedBriefing({ botId, date, scope = 'default', now = Date.now() } = {}) {
     const todayDate = date || rt.memoryBridge?.getCurrentLogicalDate?.() || localDateToday(rt.config?.timeZone)
-    const rawMemory = rt.memoryBridge?.getMorningBriefing?.({ date: todayDate, scope }) ?? null
+    const rawMemory = rt.memoryBridge?.getMorningBriefing?.({
+      date: todayDate,
+      scope,
+      excludeProducers: [TICKET_MILESTONE_PRODUCER],
+    }) ?? null
     const memory = stripAutoMilestoneNotes(rawMemory)
     const tickets = collectTicketBriefing(botId, todayDate, now)
     const alreadyDelivered = isDeliveredLocally(scope, todayDate) || (Boolean(memory?.alreadyDelivered) && !tickets.hasAttention)

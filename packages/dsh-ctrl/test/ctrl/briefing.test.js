@@ -34,8 +34,24 @@ function createFakeMemory({
   const commitments = []
   const service = {
     getCurrentLogicalDate: () => date,
-    getMorningBriefing: () => {
-      const hasContent = Boolean((highlights && highlights.hasContent) || pending.length > 0 || rolloverAlerts.length > 0)
+    getMorningBriefing: (opts = {}) => {
+      const excluded = new Set(Array.isArray(opts?.excludeProducers) ? opts.excludeProducers : [])
+      const filteredPending = pending.filter(item => !(item.target === 'note' && excluded.has(item.producer)))
+      const hasContent = Boolean((highlights && highlights.hasContent) || filteredPending.length > 0 || rolloverAlerts.length > 0)
+      const sec = []
+      if (highlights) {
+        const yHeading = diffDays > 1
+          ? `### 最近日报亮点（2026-11-23 · ${diffDays} 天前）`
+          : '### 昨日日报亮点（2026-11-23）'
+        sec.push(yHeading, ...(highlights.decisions ?? []), ...(highlights.lessons ?? []), ...(highlights.openQuestions ?? []))
+      }
+      if (rolloverAlerts.length > 0) {
+        sec.push('### 待补跑 / 异常日结提醒', ...rolloverAlerts.map(a => `- [${a.logicalDate}] ${a.status}`))
+      }
+      if (filteredPending.length > 0) {
+        sec.push('### 待确认记忆缓冲区', ...filteredPending.map(item => `- [待确认] \`${item.id}\` ${item.content}`))
+      }
+      const sectionsMarkdown = sec.join('\n')
       return {
         date,
         scope: 'default',
@@ -46,12 +62,13 @@ function createFakeMemory({
           : null,
         rolloverAlerts,
         buffer: {
-          pending,
+          pending: filteredPending,
           approved: [],
-          totalPending: pending.length,
+          totalPending: filteredPending.length,
           totalApproved: 0,
         },
-        markdown: 'memory markdown',
+        sectionsMarkdown,
+        markdown: sectionsMarkdown ? `# ${date} 每日记忆晨报\n\n${sectionsMarkdown}` : 'memory markdown',
       }
     },
     markBriefingDelivered: (opts = {}) => {

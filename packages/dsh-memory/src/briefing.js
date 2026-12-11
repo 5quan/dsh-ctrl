@@ -59,8 +59,7 @@ function formatCommitmentLine(c) {
   return `- ${badge} \`${c.id}\`${target} ${c.summary}（${c.owner}, 记录于 ${c.sourceDate}${c.anchor ? ` [${c.anchor}]` : ''}）`
 }
 
-function formatBriefingMarkdown({
-  date,
+function formatBriefingSections({
   yesterday,
   pending,
   approved,
@@ -70,13 +69,13 @@ function formatBriefingMarkdown({
   goalDrift = null,
   rolloverAlerts = [],
 }) {
-  const lines = [`# ${date} 每日记忆晨报`]
+  const lines = []
 
   if (yesterday) {
     const yesterdayHeading = yesterday.diffDays > 1
       ? `### 最近日报亮点（${yesterday.date} · ${yesterday.diffDays} 天前）`
       : `### 昨日日报亮点（${yesterday.date}）`
-    lines.push('', yesterdayHeading)
+    lines.push(yesterdayHeading)
     const h = yesterday.highlights
     if (h.decisions.length > 0) {
       lines.push('**做出的决定**：', ...h.decisions.map(item => `- ${item}`))
@@ -94,7 +93,7 @@ function formatBriefingMarkdown({
       lines.push('- （昨日日报无重点摘要）')
     }
   } else {
-    lines.push('', '### 昨日日报亮点', '- （暂无历史日报）')
+    lines.push('### 昨日日报亮点', '- （暂无历史日报）')
   }
 
   if (rolloverAlerts.length > 0) {
@@ -154,6 +153,10 @@ function formatBriefingMarkdown({
   return lines.join('\n')
 }
 
+function formatBriefingMarkdown(opts) {
+  return `# ${opts.date} 每日记忆晨报\n\n${formatBriefingSections(opts)}`
+}
+
 export function createBriefingApi({
   ctx,
   config,
@@ -174,7 +177,7 @@ export function createBriefingApi({
     })
   }
 
-  function getMorningBriefing({ date, scope = 'default' } = {}) {
+  function getMorningBriefing({ date, scope = 'default', excludeProducers = [] } = {}) {
     const todayDate = date || currentLogicalDate()
     const journalDates = journalApi.listJournalDates(config.home).filter(d => d < todayDate)
     const yesterdayDate = journalDates.at(-1) ?? null
@@ -193,7 +196,15 @@ export function createBriefingApi({
     }
 
     const active = bufferApi.listItems({ scope, statuses: ['pending', 'approved'] })
-    const pending = active.filter(item => item.status === 'pending')
+    const excludedSet = new Set(
+      (Array.isArray(excludeProducers) ? excludeProducers : [])
+        .map(p => String(p ?? '').trim())
+        .filter(Boolean),
+    )
+    const pending = active.filter(item => (
+      item.status === 'pending'
+      && !(excludedSet.size > 0 && item.target === 'note' && excludedSet.has(item.producer))
+    ))
     const approved = active.filter(item => item.status === 'approved')
 
     const nowMs = clock.now()
@@ -233,8 +244,7 @@ export function createBriefingApi({
       || goalDrift
       || rolloverAlerts.length > 0,
     )
-    const markdown = formatBriefingMarkdown({
-      date: todayDate,
+    const sectionsMarkdown = formatBriefingSections({
       yesterday,
       pending,
       approved,
@@ -244,6 +254,7 @@ export function createBriefingApi({
       goalDrift,
       rolloverAlerts,
     })
+    const markdown = `# ${todayDate} 每日记忆晨报\n\n${sectionsMarkdown}`
 
     return {
       date: todayDate,
@@ -265,6 +276,7 @@ export function createBriefingApi({
         totalAttention: attentionCommitments.length,
       },
       goalDrift,
+      sectionsMarkdown,
       markdown,
     }
   }

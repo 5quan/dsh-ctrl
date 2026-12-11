@@ -201,11 +201,34 @@ test('public Cordis service dshMemory and dsh-memory/day-rolled-over contract wo
   assert.equal(evt.summary.pendingBufferCount, 3)
   assert.equal(evt.summary.text.includes('dshMemory'), true)
 
-  // 6. Morning briefing API exposes yesterday highlights + pending buffer items & batch confirm works
+  // 6. Morning briefing API exposes yesterday highlights + pending buffer items, excludeProducers & sectionsMarkdown, plus getMemoryOverview
+  const autoMilestone = await svc.submitBufferCandidate({
+    sourceType: 'extracted',
+    target: 'note',
+    content: '[Ticket tkt-auto] 仅内部归档里程碑，不应出现在统一晨报中',
+    anchor: 'chat://2026-11-22#main#1',
+    producer: 'dsh-ctrl/ticket-milestone',
+  })
+  assert.equal(autoMilestone.ok, true)
+
+  const filteredBriefing = svc.getMorningBriefing({ excludeProducers: ['dsh-ctrl/ticket-milestone'] })
+  assert.equal(filteredBriefing.buffer.totalPending, 3)
+  assert.equal(filteredBriefing.sectionsMarkdown.includes('### 昨日日报亮点'), true)
+  assert.equal(filteredBriefing.sectionsMarkdown.startsWith('# '), false)
+  assert.equal(filteredBriefing.sectionsMarkdown.includes('tkt-auto'), false)
+
+  const overview = svc.getMemoryOverview({ excludeProducers: ['dsh-ctrl/ticket-milestone'] })
+  assert.equal(overview.available, true)
+  assert.equal(overview.logicalDate, '2026-11-23')
+  assert.equal(overview.entities.length, 2)
+  assert.equal(overview.journals.dates[0], '2026-11-22')
+  assert.match(overview.journals.latestContent, /完成服务契约联调/)
+  assert.equal(overview.buffer.totalPending, 3)
+
   const briefing = svc.getMorningBriefing()
   assert.equal(briefing.date, '2026-11-23')
   assert.equal(briefing.yesterday.date, '2026-11-22')
-  assert.equal(briefing.buffer.totalPending, 3)
+  assert.equal(briefing.buffer.totalPending, 4)
   assert.equal(briefing.alreadyDelivered, false)
 
   const confirmed = await svc.confirmBufferItems({

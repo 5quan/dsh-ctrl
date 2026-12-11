@@ -5,13 +5,13 @@
 
 ---
 
-## 1. 三仓当前基线（2026-12-05）
+## 1. 仓库架构基线（2026-12-11 单仓双包 Monorepo）
 
-| 仓库 | 本地路径 | 最新基线 | 当前状态 |
-|---|---|---|---|
-| **`5quan/dsh-ctrl`** | `D:\project\dsh-plguin\dsh-ctrl` | `main` (`62fe147` + 文档同步) | **Phase 0–4（P0/P1/P2）与 Phase 5 P3-1（`#17`/PR `#25`）全部完成**；已完成两轮实机 `bot-dev` + 真实 LLM E2E，并合入 `#27`（PR `#28`）与 `#29`（PR `#30`）两项实机修复 |
-| **`5quan/dsh-memory`** | `D:\project\dsh-plguin\dsh-memory` | `main` (`d47b25f` + 文档同步) | **M1–M5.5、`#9`、`#13`、`#18` 及合成换段 ack 过滤全部完成**；零 `ds-bot` 依赖 |
-| **`5quan/dsh-Go`** | `D:\project\dsh-plguin\dsh-Go` | `main` (`4a9affc6`) | `fork` 指向 `5quan/dsh-Go`，`origin` 指向 `ccch1mneyyy/dsh-Go`；`PR #1`（模型列表/配置报错提示与协议切换）已合入，待 P3-3 多端联调 |
+| 工作区 / 仓库 | 本地路径 | 职责与当前状态 |
+|---|---|---|
+| **`5quan/dsh-ctrl`（Monorepo 主仓）** | `D:\project\dsh-plguin\dsh-ctrl` | 包含独立双包：`packages/dsh-ctrl`（包名 `ds-bot`）+ `packages/dsh-memory`（零 `ds-bot` 依赖、15 工具）；已完成不变量 PBT（`#35`/`#43`）、SQLite v6 + 写穿缓存性能底座（`#36`/`#44`）及自研层去重（`#45`） |
+| **`5quan/dsh-memory`（旧仓备份）** | `D:\project\dsh-plguin\dsh-memory` | 只读历史备份（完整提交记录已通过 `git subtree` 无损合入 `dsh-ctrl/packages/dsh-memory`） |
+| **`5quan/dsh-Go`（移动端客户端）** | `D:\project\dsh-plguin\dsh-Go` | Flutter 客户端（通过 `POST /api/bot` + `GET /api/bot/feed` 接入），待多端联调 |
 
 ### 最近关键提交与实机验证基线
 - `dsh-ctrl` `62fe147`（[`#29`](https://github.com/5quan/dsh-ctrl/issues/29) / PR `#30`）：修复真实 DSH 事件流中 `assignments.token_usage === 0`（兼容 `event.data.usage` 与 `stream` usage chunk，按 `(turn, step, attempt)` 去重并处理 `llm/retry-started`）。
@@ -51,22 +51,29 @@
 > 运行环境为 Windows PowerShell 5.1（不支持 `&&`，请用 `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`）。  
 > ⚠️ **前端构建注意**：构建 `ds-bot` 前端请直接跑 `node scripts/build-client.mjs`（校验跑 `--check`），不要跑 `npm run build`（依赖未声明）。
 
-- **`dsh-ctrl/ds-bot` 验证**（当前基线：`lint` 0 errors，`test:ctrl` **74/74** 全绿）：
+- **一键全量验证**（在 Monorepo 根目录 `D:\project\dsh-plguin\dsh-ctrl`）：
   ```powershell
-  Set-Location D:\project\dsh-plguin\dsh-ctrl\ds-bot
+  npm run verify
+  npm run bench:memory
+  ```
+- **单独调试 `packages/dsh-ctrl`**（注意前端打包校验用 `node scripts/build-client.mjs --check`，不要用 `npm run build`）：
+  ```powershell
+  Set-Location D:\project\dsh-plguin\dsh-ctrl\packages\dsh-ctrl
   npm run lint
   node scripts/build-client.mjs --check
   npm run test:ctrl
   ```
-- **`dsh-memory` 验证**（当前基线：`npm test` **48/48** 全绿）：
+- **单独调试 `packages/dsh-memory`**：
   ```powershell
-  Set-Location D:\project\dsh-plguin\dsh-memory
+  Set-Location D:\project\dsh-plguin\dsh-ctrl\packages\dsh-memory
   npm test
   npm run eval:llm -- --dry-run
   ```
 - **启动本地双插件联调（`bot-dev`）**：
   ```powershell
-  dsh --profile bot-dev --port 3085
+  dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/packages/dsh-ctrl
+  dsh plugin --profile bot-dev add link:D:/project/dsh-plguin/dsh-ctrl/packages/dsh-memory
+  dsh --profile bot-dev --no-open --port 3085
   ```
   启动后从标准输出获取带一次性 token 的访问链接（`http://127.0.0.1:3085/?token=...`），**切勿把 token 输出到文档、Issue 或聊天记录中**。
 

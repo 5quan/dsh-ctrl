@@ -43,24 +43,81 @@ function createHarness(t, { withMemory = true } = {}) {
     { id: 'buf-1', logical_date: '2026-11-26', source_type: 'extracted', target: 'profile', content: 'Remember this preference' },
     { id: 'buf-auto', logical_date: '2026-11-26', source_type: 'extracted', target: 'note', producer: TICKET_MILESTONE_PRODUCER, content: '[Ticket done] auto note' },
   ]
+  const docPathFor = (kind, key) => {
+    const k = String(key ?? '').trim()
+    if (kind === 'profile') return join(memHome, 'PROFILE.md')
+    if (kind === 'journal') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) throw new Error('Journal key must be YYYY-MM-DD.')
+      return join(memHome, 'journals', `${k}.md`)
+    }
+    if ((kind === 'entity' || kind === 'lesson') && /^[a-zA-Z0-9._-]+$/.test(k) && !k.includes('..')) {
+      return join(memHome, kind === 'entity' ? 'entities' : 'lessons', `${k}.md`)
+    }
+    throw new Error(`Invalid ${kind} key.`)
+  }
   const dshMemory = {
     contractVersion: 1,
     home: memHome,
     getCurrentLogicalDate: () => '2026-11-26',
-    getMorningBriefing: () => ({
-      date: '2026-11-26',
-      scope: 'default',
-      hasContent: true,
-      alreadyDelivered: false,
-      yesterday: null,
+    getMorningBriefing: (opts = {}) => {
+      const excluded = new Set(Array.isArray(opts?.excludeProducers) ? opts.excludeProducers : [])
+      const pending = pendingItems.filter(item => !(item.target === 'note' && excluded.has(item.producer)))
+      return {
+        date: '2026-11-26',
+        scope: 'default',
+        hasContent: true,
+        alreadyDelivered: false,
+        yesterday: null,
+        buffer: {
+          pending,
+          approved: [{ id: 'buf-app', logical_date: '2026-11-26', source_type: 'explicit', target: 'entity:alice', content: 'Approved item' }],
+          totalPending: pending.length,
+          totalApproved: 1,
+        },
+        sectionsMarkdown: '',
+        markdown: '',
+      }
+    },
+    getMemoryOverview: () => ({
+      available: true,
+      logicalDate: '2026-11-26',
+      home: memHome,
+      profile: {
+        exists: existsSync(join(memHome, 'PROFILE.md')),
+        content: existsSync(join(memHome, 'PROFILE.md')) ? readFileSync(join(memHome, 'PROFILE.md'), 'utf8') : '',
+        chars: existsSync(join(memHome, 'PROFILE.md')) ? readFileSync(join(memHome, 'PROFILE.md'), 'utf8').length : 0,
+      },
+      entities: [{ slug: 'alice', name: 'Alice', type: 'person', status: 'active', aliases: ['Ali'], factCount: 1 }],
+      lessons: [{ slug: 'win-ps', name: 'Windows PowerShell', status: 'active', tags: ['windows', 'ps'], triggers: ['powershell'], entryCount: 1 }],
+      journals: {
+        dates: ['2026-11-26', '2026-11-25'],
+        latestDate: '2026-11-26',
+        latestContent: existsSync(join(memHome, 'journals', '2026-11-26.md')) ? readFileSync(join(memHome, 'journals', '2026-11-26.md'), 'utf8') : '',
+      },
       buffer: {
-        pending: pendingItems,
+        pending: pendingItems.filter(item => item.producer !== TICKET_MILESTONE_PRODUCER),
         approved: [{ id: 'buf-app', logical_date: '2026-11-26', source_type: 'explicit', target: 'entity:alice', content: 'Approved item' }],
-        totalPending: pendingItems.length,
+        totalPending: 1,
         totalApproved: 1,
       },
-      markdown: '',
     }),
+    readMemoryDoc: ({ kind, key } = {}) => {
+      const target = docPathFor(kind, key)
+      const exists = existsSync(target)
+      return {
+        kind,
+        key: String(key ?? '').trim(),
+        exists,
+        content: exists ? readFileSync(target, 'utf8') : '',
+        editable: kind !== 'journal',
+      }
+    },
+    saveMemoryDoc: ({ kind, key, content } = {}) => {
+      if (kind === 'journal') throw new Error('Daily journals are immutable and cannot be edited directly.')
+      const target = docPathFor(kind, key)
+      writeFileSync(target, String(content ?? ''), 'utf8')
+      return { ok: true, kind, key: String(key ?? '').trim(), chars: String(content ?? '').length, snapshotsInvalidated: true }
+    },
     listEntities: () => [{ slug: 'alice', name: 'Alice', type: 'person', status: 'active', aliases: ['Ali'], facts: [{ id: 'ent_01', content: 'Works on backend' }] }],
     listLessons: () => [{ slug: 'win-ps', name: 'Windows PowerShell', status: 'active', tags: ['windows', 'ps'], triggers: ['powershell'], entries: [{ id: 'les_01', content: 'Do not chain with &&' }] }],
     confirmBufferItems: async (opts) => {
@@ -269,6 +326,10 @@ test('ctrl-memory-read and ctrl-memory-save delegate to dshMemory.readMemoryDoc 
   const immutErr = await call('ctrl-memory-save', { kind: 'journal', key: '2026-12-11', content: 'hack' })
   assert.equal(immutErr.ok, false)
   assert.equal(immutErr.error.code, 'bot/invalid')
+  // panel-api must not fall back to direct disk access when dshMemory lacks getMemoryOverview
+  const missingOverview = await call('ctrl-memory-overview')
+  assert.equal(missingOverview.ok, false)
+  assert.equal(missingOverview.error.code, 'bot/invalid')
   assert.equal(existsSync(join(home, 'tickets.sqlite')), false)
 })
 
