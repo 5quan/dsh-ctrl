@@ -312,27 +312,60 @@ export function createTicketStore(dbPath) {
         revision = revision + 1, updated_at = ?
     WHERE id = ? AND revision = ?
   `)
+  const stmtDataVersion = db.prepare('PRAGMA data_version')
   const stmtGetMeta = db.prepare('SELECT value FROM ctrl_meta WHERE key = ?')
   const stmtSetMeta = db.prepare(`
     INSERT INTO ctrl_meta (key, value, updated_at)
     VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `)
+  const META_MISS = Symbol('META_MISS')
+  const metaCache = new Map()
+  let cachedDataVersion = stmtDataVersion.get().data_version
+  let localMetaSeq = 0
+
+  function syncMetaCacheVersion() {
+    const dv = stmtDataVersion.get().data_version
+    if (dv !== cachedDataVersion) {
+      metaCache.clear()
+      cachedDataVersion = dv
+    }
+    return `${cachedDataVersion}:${localMetaSeq}`
+  }
+
+  function cloneMetaVal(val) {
+    return val === undefined || val === META_MISS ? undefined : structuredClone(val)
+  }
 
   function getMeta(key) {
     if (typeof key !== 'string' || key.trim() === '') return undefined
-    const row = stmtGetMeta.get(key.trim())
-    if (row === undefined) return undefined
+    const cleanKey = key.trim()
+    syncMetaCacheVersion()
+    if (metaCache.has(cleanKey)) {
+      return cloneMetaVal(metaCache.get(cleanKey))
+    }
+    const row = stmtGetMeta.get(cleanKey)
+    if (row === undefined) {
+      metaCache.set(cleanKey, META_MISS)
+      return undefined
+    }
     try {
-      return JSON.parse(row.value)
+      const parsed = JSON.parse(row.value)
+      metaCache.set(cleanKey, structuredClone(parsed))
+      return parsed
     } catch {
+      metaCache.set(cleanKey, META_MISS)
       return undefined
     }
   }
 
   function setMeta(key, value, now = Date.now()) {
     const cleanKey = cleanText(key, 'meta key', 200, { required: true })
-    stmtSetMeta.run(cleanKey, JSON.stringify(value), now)
+    const json = JSON.stringify(value)
+    stmtSetMeta.run(cleanKey, json, now)
+    syncMetaCacheVersion()
+    metaCache.set(cleanKey, json === undefined ? META_MISS : JSON.parse(json))
+    localMetaSeq += 1
     return value
   }
 
@@ -342,11 +375,22 @@ export function createTicketStore(dbPath) {
       throw new Error('updateMeta requires an updater function.')
     }
     return inTransaction(() => {
+      syncMetaCacheVersion()
+      metaCache.delete(cleanKey)
       const current = getMeta(cleanKey)
-      const next = updaterFn(current)
-      if (next === undefined) return current
-      stmtSetMeta.run(cleanKey, JSON.stringify(next), now)
-      return next
+      try {
+        const next = updaterFn(current)
+        if (next === undefined) return current
+        const json = JSON.stringify(next)
+        stmtSetMeta.run(cleanKey, json, now)
+        metaCache.set(cleanKey, JSON.parse(json))
+        localMetaSeq += 1
+        return next
+      } catch (error) {
+        metaCache.delete(cleanKey)
+        localMetaSeq += 1
+        throw error
+      }
     })
   }
 
@@ -1020,7 +1064,11 @@ export function createTicketStore(dbPath) {
     getMeta,
     setMeta,
     updateMeta,
-    close: () => { db.close() },
+    getMetaVersion: () => syncMetaCacheVersion(),
+    close: () => {
+      metaCache.clear()
+      db.close()
+    },
   }
 }
 

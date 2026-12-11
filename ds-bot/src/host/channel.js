@@ -136,25 +136,29 @@ export function install(rt) {
   // running; `work`: per Bot, the turn it runs and its tool; per group, the members whose
   // turn there runs; the approvals waiting; per Bot, who it waits for to hand back work;
   // and per Session, when its running turn began.
-  const live = () => ({
-    activity: rt.activityView(),
-    work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals: rt.approvalsView(), waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {} },
-    ctrlInbox: rt.ctrlInboxSummary?.() ?? { total: 0, counts: { approvals: 0, tickets: 0, memory: 0 } },
-    ctrlWorkflows: rt.ctrlWorkflowsSummary?.() ?? { activeCount: 0, runningCount: 0, waitingCount: 0, items: [] },
-    memoryNews: rt.memoryNews(),
-    memoryReviews: rt.memoryReviews(),
-    learning: rt.learningView(),
-    learningSettled: rt.learningSettledView(),
-    connectors: rt.connectorsView(),
-    capabilityStatuses: rt.capabilityStatusesView(),
-    phone: rt.phoneView(),
-    imStatus: rt.imStatusView?.() ?? {},
-    imVia: rt.imViaView?.() ?? {},
-    // Computer use live state: per-Bot control, leases, pending app cards and holds.
-    // Named apart from the state view's `computer`: the live answer merges into the
-    // same object and would wipe its `enabled` and `provider` fields.
-    computerLive: rt.computerLive?.() ?? {},
-  })
+  const live = () => {
+    const approvals = rt.approvalsView()
+    const ctrlLive = rt.ctrlLiveSummaries?.({ approvals })
+    return {
+      activity: rt.activityView(),
+      work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals, waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {} },
+      ctrlInbox: ctrlLive?.ctrlInbox ?? rt.ctrlInboxSummary?.() ?? { total: 0, counts: { approvals: 0, tickets: 0, memory: 0 } },
+      ctrlWorkflows: ctrlLive?.ctrlWorkflows ?? rt.ctrlWorkflowsSummary?.() ?? { activeCount: 0, runningCount: 0, waitingCount: 0, items: [] },
+      memoryNews: rt.memoryNews(),
+      memoryReviews: rt.memoryReviews(),
+      learning: rt.learningView(),
+      learningSettled: rt.learningSettledView(),
+      connectors: rt.connectorsView(),
+      capabilityStatuses: rt.capabilityStatusesView(),
+      phone: rt.phoneView(),
+      imStatus: rt.imStatusView?.() ?? {},
+      imVia: rt.imViaView?.() ?? {},
+      // Computer use live state: per-Bot control, leases, pending app cards and holds.
+      // Named apart from the state view's `computer`: the live answer merges into the
+      // same object and would wipe its `enabled` and `provider` fields.
+      computerLive: rt.computerLive?.() ?? {},
+    }
+  }
   // The live fields' sources are spread across the host with no single change
   // counter, so the serialized answer itself is the detector: a poll whose `live`
   // still names it gets only the key back, not the fields again. The key carries
