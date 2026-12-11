@@ -525,6 +525,9 @@ export function install(rt) {
     const decisionCards = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
       ? rt.decisionCards.list({ status: 'pending' })
       : []
+    const scheduledWorkflows = Array.isArray(rt.scheduledWorkflows?.listWorkflows?.())
+      ? rt.scheduledWorkflows.listWorkflows()
+      : []
     if (!rt.hasTicketStore?.()) {
       return {
         activeCount: 0,
@@ -535,6 +538,7 @@ export function install(rt) {
         approvals: rawApprovals.map(mapApprovalSummary),
         memoryPending: buffer.pending,
         decisionCards,
+        scheduledWorkflows,
         generatedAt: now,
       }
     }
@@ -594,6 +598,7 @@ export function install(rt) {
         approvals: rawApprovals.map(mapApprovalSummary),
         memoryPending: buffer.pending,
         decisionCards,
+        scheduledWorkflows,
         generatedAt: now,
       }
     } catch (error) {
@@ -607,6 +612,7 @@ export function install(rt) {
         approvals: rawApprovals.map(mapApprovalSummary),
         memoryPending: buffer.pending,
         decisionCards,
+        scheduledWorkflows,
         generatedAt: now,
       }
     }
@@ -651,6 +657,12 @@ export function install(rt) {
         return collectInbox()
       case 'workflows':
         return collectWorkflows()
+      case 'scheduled-workflows':
+        return {
+          workflows: Array.isArray(rt.scheduledWorkflows?.listWorkflows?.())
+            ? rt.scheduledWorkflows.listWorkflows()
+            : [],
+        }
       case 'decision-cards':
         return {
           cards: rt.decisionCards?.list?.({

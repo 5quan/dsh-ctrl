@@ -108,6 +108,7 @@ const WRITE_MUTATING_TOOLS = new Set([
   'schedule_create',
   'schedule_update',
   'schedule_delete',
+  'ctrl_workflow_schedule',
   'email_send',
   'send_email',
   'mail_send',

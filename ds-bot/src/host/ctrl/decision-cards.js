@@ -8,6 +8,7 @@ import { TERMINAL_TICKET_STATUSES } from './tickets.js'
 const META_KEY = 'decision-cards:list'
 const MAX_CARDS = 80
 const MAX_SUMMARY = 600
+const VALID_ACTIONS = new Set(['draft_reply', 'create_ticket', 'save_skill', 'dismiss'])
 
 function stripJsonFence(rawText) {
   return String(rawText ?? '').replace(/```(?:json)?[\s\S]*?```/gi, '').trim()
@@ -65,9 +66,7 @@ function normalizeOptions(rawOptions, fallbackSummary, ticket) {
     if (seen.has(rawId)) continue
     seen.add(rawId)
     const rawAction = String(opt.action ?? '').trim().toLowerCase()
-    const action = rawAction === 'create_ticket' || rawAction === 'dismiss' || rawAction === 'draft_reply'
-      ? rawAction
-      : 'draft_reply'
+    const action = VALID_ACTIONS.has(rawAction) ? rawAction : 'draft_reply'
     out.push({
       id: rawId,
       label,
@@ -142,22 +141,55 @@ export function install(rt) {
     return loadCards().find(c => c.id === id)
   }
 
-  function createFromReport({ ticket, report, eventMeta = {} } = {}) {
-    if (!ticket?.id) return null
+  function createCard({
+    ticketId = '',
+    ownerBotId = '',
+    title,
+    summary,
+    options,
+    recommendedOptionId,
+    evidence = [],
+    eventSource = 'ctrl',
+    sender = '',
+    subject = '',
+    artifacts = [],
+    skillPayload = null,
+  } = {}) {
+    const cleanTitle = String(title ?? '').trim().slice(0, 120)
+    const cleanSummary = String(summary ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_SUMMARY)
+    if (!cleanTitle || !cleanSummary) return null
+
+    const normOptions = normalizeOptions(options, cleanSummary, { goal: cleanSummary })
+    const recId = typeof recommendedOptionId === 'string' && normOptions.some(o => o.id === recommendedOptionId)
+      ? recommendedOptionId
+      : normOptions[0].id
     const now = Date.now()
-    const parsed = parseDecisionCardFromReport(report, ticket, eventMeta)
     const cards = loadCards()
-    const existing = cards.find(c => c.ticketId === ticket.id && c.status === 'pending')
+    const existing = ticketId
+      ? cards.find(c => c.ticketId === ticketId && c.eventSource === eventSource && c.status === 'pending')
+      : undefined
+    const fields = {
+      title: cleanTitle,
+      summary: cleanSummary,
+      options: normOptions,
+      recommendedOptionId: recId,
+      evidence: Array.isArray(evidence) ? evidence.map(item => String(item ?? '').trim()).filter(Boolean).slice(0, 5) : [],
+      eventSource: String(eventSource || 'ctrl'),
+      sender: String(sender || ''),
+      subject: String(subject || ''),
+      artifacts: Array.isArray(artifacts) ? [...artifacts] : [],
+      ...(skillPayload ? { skillPayload } : {}),
+    }
     if (existing) {
-      Object.assign(existing, parsed, { updatedAt: now })
+      Object.assign(existing, fields, { updatedAt: now })
       saveCards(cards)
       return { ...existing }
     }
     const card = {
       id: `dc-${randomUUID().slice(0, 8)}`,
-      ticketId: ticket.id,
-      ownerBotId: ticket.ownerBotId ?? '',
-      ...parsed,
+      ticketId,
+      ownerBotId,
+      ...fields,
       status: 'pending',
       resolution: null,
       createdAt: now,
@@ -166,6 +198,16 @@ export function install(rt) {
     cards.push(card)
     saveCards(cards)
     return { ...card }
+  }
+
+  function createFromReport({ ticket, report, eventMeta = {} } = {}) {
+    if (!ticket?.id) return null
+    const parsed = parseDecisionCardFromReport(report, ticket, eventMeta)
+    return createCard({
+      ticketId: ticket.id,
+      ownerBotId: ticket.ownerBotId ?? '',
+      ...parsed,
+    })
   }
 
   async function resolve({ id, optionId } = {}) {
@@ -203,6 +245,27 @@ export function install(rt) {
       card.updatedAt = now
       saveCards(cards)
       return { ok: true, action: 'dismiss', card: { ...card } }
+    }
+
+    if (chosen.action === 'save_skill') {
+      if (!card.skillPayload || typeof rt.ctrlSkills?.saveUserSkill !== 'function') {
+        throw Object.assign(new Error('Skill distillation payload or ctrlSkills service unavailable.'), { code: 'bot/invalid' })
+      }
+      const saved = rt.ctrlSkills.saveUserSkill({ ...card.skillPayload, overwrite: true })
+      if (!saved?.ok) {
+        throw Object.assign(new Error(`Could not save skill: ${saved?.reason ?? 'unknown error'}`), { code: 'bot/invalid' })
+      }
+      card.status = 'resolved'
+      card.resolution = {
+        optionId: chosen.id,
+        action: 'save_skill',
+        skillName: saved.slug,
+        skillPath: saved.path,
+        at: now,
+      }
+      card.updatedAt = now
+      saveCards(cards)
+      return { ok: true, action: 'save_skill', skill: saved, card: { ...card } }
     }
 
     if (chosen.action === 'create_ticket' && targetBotId) {
@@ -262,6 +325,7 @@ export function install(rt) {
   rt.decisionCards = {
     list,
     get,
+    createCard,
     createFromReport,
     resolve,
   }

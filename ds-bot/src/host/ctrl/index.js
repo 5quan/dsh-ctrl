@@ -13,9 +13,11 @@ import * as deadlineWatcher from './deadline-watcher.js'
 import * as eventRouter from './event-router.js'
 import * as decisionCards from './decision-cards.js'
 import * as skills from './skills.js'
+import * as skillDistiller from './skill-distiller.js'
+import * as scheduledWorkflows from './scheduled-workflows.js'
 import * as panelApi from './panel-api.js'
 
-const CTRL_MODULES = [tickets, ticketQueue, modelRouting, artifacts, memoryBridge, dayRollover, briefing, decisionCards, skills, workerExecutor, mandateGuard, deadlineWatcher, eventRouter, panelApi]
+const CTRL_MODULES = [tickets, ticketQueue, modelRouting, artifacts, memoryBridge, dayRollover, briefing, decisionCards, skills, skillDistiller, scheduledWorkflows, workerExecutor, mandateGuard, deadlineWatcher, eventRouter, panelApi]
 
 export function install(rt) {
   for (const module of CTRL_MODULES) module.install(rt)

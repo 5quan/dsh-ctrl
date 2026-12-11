@@ -1491,6 +1491,17 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
           summary: report.summary,
           artifacts: finalArtifacts,
         }).catch(() => {})
+        try {
+          rt.skillDistiller?.distillCompletedTicket?.({
+            ticket: doneTicket,
+            assignment,
+            reportSummary: report.summary,
+            checkSummary,
+            artifacts: finalArtifacts,
+          })
+        } catch (distillErr) {
+          rt.warn?.('ds-bot: skill distillation for %s failed: %s', doneTicket.id, distillErr?.message ?? distillErr)
+        }
       }
       const retroSuffix = await submitRetrospectiveIfRequested(doneTicket, report, ownerIsPrivate)
       await notifyChief(
