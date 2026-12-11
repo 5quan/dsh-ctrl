@@ -16,6 +16,8 @@ const findHarness = () => {
   if (process.env.DSH_HARNESS) return process.env.DSH_HARNESS
   const localHarness = join(plugin, 'dev', 'harness')
   if (existsSync(join(localHarness, 'node_modules'))) return localHarness
+  const siblingCtrlHarness = resolve(plugin, '..', 'dsh-ctrl', 'dev', 'harness')
+  if (existsSync(join(siblingCtrlHarness, 'node_modules'))) return siblingCtrlHarness
   const siblingDsBotHarness = resolve(plugin, '..', 'dsh-ctrl', 'ds-bot', 'dev', 'harness')
   if (existsSync(join(siblingDsBotHarness, 'node_modules'))) return siblingDsBotHarness
   const near = above(dirname(plugin))
