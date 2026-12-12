@@ -11,7 +11,6 @@ import { BotSchedules } from './schedules.js'
 import { BotCapabilitiesCard } from './capability-settings.js'
 import { BotComputerCard } from './computer.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
-import { useMemoryCount } from './memory-panel.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.js'
 import { t } from './i18n.js'
 
@@ -166,11 +165,9 @@ function AvatarEditor({ bot, actions, run, onClose, leaving = false }) {
 }
 
 function MemoryCard({ bot, actions }) {
-  const count = useMemoryCount(bot.id, actions)
-  const label = count === null ? t('Loading…') : count === 0 ? t('Nothing saved yet') : count === 1 ? t('1 entry') : t('{count} entries', { count })
   return h(Card, { title: t('Memory') },
     h('button', { type: 'button', className: 'bt-set-row bt-bs-row', 'aria-label': t("Manage {name}'s memory", { name: bot.name }), onClick: () => actions.openMemory(bot.id) },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, label)),
+      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, 'dsh-memory')),
       h('span', { className: 'bt-mem-row-go' }, t('Manage'), h(ChevronRightIcon))))
 }
 
@@ -233,7 +230,7 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
         h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, placeholder: t('What this Bot is responsible for…'), onSave: instructions => save({ instructions }) }))),
     h(BotCapabilitiesCard, { bot, roster, actions, run, Card, SwitchRow }),
     h(BotComputerCard, { bot, roster, actions, run, Card, Row }),
-    roster.memory === false ? null : h(MemoryCard, { bot, actions }),
+    roster.dshMemory === true ? h(MemoryCard, { bot, actions }) : null,
     h(BotSchedules, { bot, roster, actions }),
     h(Card, { title: t('Main Bot') },
       onlyMain

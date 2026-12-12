@@ -71,7 +71,7 @@ export const TEAM_TOOLS = [
   'list_bots', 'message_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'show_view',
   'request_secret', 'list_secrets', 'group_relay', 'read_own_chat',
-  'read_group_chat', 'remember', 'forget', 'recall', 'read_browser',
+  'read_group_chat', 'read_browser',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'group_goal', 'list_connectors', 'request_connector',
   'ticket_create', 'ticket_update', 'ticket_list', 'ticket_get', 'ticket_dispatch', 'artifact_read', 'ctrl_briefing', 'ctrl_workflow_schedule',

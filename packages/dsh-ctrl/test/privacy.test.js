@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
@@ -44,7 +44,7 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
   const picked = join(root, 'picked')
   for (const dir of [team, project, diary, ...(memberPick ? [picked] : [])]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(diary, 'notes.txt'), 'secret')
-  writeFileSync(join(home, 'state.json'), JSON.stringify(seed({ diary, privateBot, archives, picked: memberPick ? picked : undefined })))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed({ diary, privateBot, archives: typeof archives === 'function' ? archives(home) : archives, picked: memberPick ? picked : undefined })))
   const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = dsh
 
@@ -442,24 +442,6 @@ test('one private Bot reads its own data but not another private Bot\'s', async 
   assert.match(folder.error, CLOSED)
 })
 
-test('a private Bot reads public memory and keeps its own journal out of the shared log', async (t) => {
-  const { tool, run, home, stop } = await start()
-  t.after(stop)
-  await tool('remember', { text: 'a public fact', scope: 'own' }, 'b')
-  await tool('remember', { text: 'a private fact', scope: 'own' }, P)
-  const recalled = await tool('recall', { scope: 'Writer', query: 'public fact' }, P)
-  assert.match(recalled, /a public fact/)
-  assert.match(await tool('recall', { scope: 'Diary' }, 'a'), /That Bot is private/)
-  const denied = await run('recall', { scope: 'Diary' }, 'a')
-  assert.equal(denied.ran, false)
-  assert.match(denied.error, CLOSED)
-  const shared = readFileSync(join(home, 'memory', 'journal.jsonl'), 'utf8')
-  assert.match(shared, /a public fact/)
-  assert.doesNotMatch(shared, /a private fact/)
-  const own = readFileSync(join(home, 'memory', 'bots', P, 'journal.jsonl'), 'utf8')
-  assert.match(own, /a private fact/)
-})
-
 test('a nested subagent speaks for the private Bot at its root', async (t) => {
   const approval = fakeApproval('allowed-once')
   const { run, diary, agentOf, stop } = await start({ services: { approval } })
@@ -479,7 +461,7 @@ test('a nested subagent speaks for the private Bot at its root', async (t) => {
   }
 })
 
-test('deleting a private Bot keeps its folder and archived memory closed', async (t) => {
+test('deleting a private Bot keeps its folder and memory folder closed', async (t) => {
   const { rt, run, home, diary, project, state, stop } = await start()
   t.after(stop)
   const memory = join(home, 'memory', 'bots', P)
@@ -490,10 +472,10 @@ test('deleting a private Bot keeps its folder and archived memory closed', async
   const archived = state().privateArchives
   assert.equal(archived.length, 1)
   assert.equal(archived[0].id, P)
-  assert.equal(typeof archived[0].archivePath, 'string')
+  assert.equal(archived[0].archivePath, undefined)
   for (const [name, args] of [
     ['read', { file_path: join(diary, 'notes.txt') }],
-    ['read', { file_path: join(archived[0].archivePath, 'MEMORY.md') }],
+    ['read', { file_path: join(memory, 'MEMORY.md') }],
     ['glob', { pattern: '**/*', path: home }],
     ['session_trace', { session_id: P }],
   ]) {
@@ -542,31 +524,29 @@ test('the user lifts what a deleted private Bot left closed, one Bot at a time',
 })
 
 test('the archived memory of a Bot whose protection is lifted opens; another archive stays closed', async (t) => {
-  const { rt, ctx, call, run, home, root, project, state, stop } = await start()
+  const LEDGER = '00000001-1111-4222-8333-444444444444'
+  const SCRATCH = '00000002-1111-4222-8333-444444444444'
+  const archiveDir = (home, id) => join(home, 'memory', 'archive', `${id}-2026-10-28`)
+  const { call, run, home, state, stop } = await start({
+    privateBot: false,
+    archives: home => [
+      { id: P, name: 'Diary', sessionIds: [P], archivePath: archiveDir(home, P) },
+      { id: LEDGER, name: 'Ledger', sessionIds: [LEDGER], archivePath: archiveDir(home, LEDGER) },
+    ],
+  })
   t.after(stop)
-  // Ids shaped like real Session ids: a one-letter id would match any path.
-  let created = 0
-  ctx.sessionController.create = async () => ({ sessionId: `0000000${++created}-1111-4222-8333-444444444444` })
-  const ledgerDir = join(root, 'ledger')
-  mkdirSync(ledgerDir)
-  const ledger = await rt.createBot({ name: 'Ledger', workDir: ledgerDir })
-  await rt.updateBot(ledger.id, { private: true })
-  const scratch = await rt.createBot({ name: 'Scratch', workDir: project })
-  const reader = (await rt.createBot({ name: 'Reader' })).id
-  for (const id of [P, ledger.id, scratch.id]) {
-    mkdirSync(join(home, 'memory', 'bots', id), { recursive: true })
-    writeFileSync(join(home, 'memory', 'bots', id, 'MEMORY.md'), `memory of ${id}`)
+  const reader = 'b'
+  for (const id of [P, LEDGER, SCRATCH]) {
+    mkdirSync(archiveDir(home, id), { recursive: true })
+    writeFileSync(join(archiveDir(home, id), 'MEMORY.md'), `memory of ${id}`)
   }
-  await rt.deleteBot(P)
-  await rt.deleteBot(ledger.id)
-  await rt.deleteBot(scratch.id)
   const archives = Object.fromEntries(state().privateArchives.map(entry => [entry.id, entry.archivePath]))
   const memoryOf = id => ({ file_path: join(archives[id], 'MEMORY.md') })
   const archiveRoot = join(home, 'memory', 'archive')
-  const scratchRead = { file_path: join(archiveRoot, readdirSync(archiveRoot).find(name => name.startsWith(scratch.id)), 'MEMORY.md') }
+  const scratchRead = { file_path: join(archiveDir(home, SCRATCH), 'MEMORY.md') }
 
   // While both are kept, neither archive is read; the archive of a Bot that was never private is.
-  for (const id of [P, ledger.id]) {
+  for (const id of [P, LEDGER]) {
     const result = await run('read', memoryOf(id), reader)
     assert.equal(result.ran, false, id)
     assert.match(result.error, CLOSED)
@@ -575,43 +555,15 @@ test('the archived memory of a Bot whose protection is lifted opens; another arc
 
   await call('private-release', { id: P })
   assert.deepEqual(await run('read', memoryOf(P), reader), { ran: true })
-  const kept = await run('read', memoryOf(ledger.id), reader)
+  const kept = await run('read', memoryOf(LEDGER), reader)
   assert.equal(kept.ran, false)
   assert.match(kept.error, /Ledger/)
   // A walk of the archive folder would reach the kept one, so it stays closed.
   assert.equal((await run('glob', { pattern: '**/*', path: archiveRoot }, reader)).ran, false)
 
-  await call('private-release', { id: ledger.id })
-  assert.deepEqual(await run('read', memoryOf(ledger.id), reader), { ran: true })
+  await call('private-release', { id: LEDGER })
+  assert.deepEqual(await run('read', memoryOf(LEDGER), reader), { ran: true })
   assert.deepEqual(await run('glob', { pattern: '**/*', path: archiveRoot }, reader), { ran: true })
-})
-
-test('an archive whose log row could not be written is still kept closed to a walk', async (t) => {
-  const { rt, ctx, run, home, root, state, stop } = await start({ privateBot: false })
-  t.after(stop)
-  let created = 0
-  ctx.sessionController.create = async () => ({ sessionId: `0000000${++created}-1111-4222-8333-444444444444` })
-  const ledgerDir = join(root, 'ledger')
-  mkdirSync(ledgerDir)
-  const ledger = await rt.createBot({ name: 'Ledger', workDir: ledgerDir })
-  await rt.updateBot(ledger.id, { private: true })
-  const reader = (await rt.createBot({ name: 'Reader' })).id
-  mkdirSync(join(home, 'memory', 'bots', ledger.id), { recursive: true })
-  writeFileSync(join(home, 'memory', 'bots', ledger.id, 'MEMORY.md'), 'books')
-  // A change log that cannot be read stops the archive's row, after the memory has moved.
-  mkdirSync(join(home, 'memory', 'journal.jsonl'), { recursive: true })
-  await rt.deleteBot(ledger.id)
-
-  const archiveRoot = join(home, 'memory', 'archive')
-  const [entry] = state().privateArchives
-  assert.ok(entry.archivePath?.startsWith(archiveRoot), 'the path of the archive is kept')
-  assert.equal(entry.archiving, undefined)
-  assert.equal(readFileSync(join(entry.archivePath, 'MEMORY.md'), 'utf8'), 'books')
-  const read = await run('read', { file_path: join(entry.archivePath, 'MEMORY.md') }, reader)
-  assert.equal(read.ran, false)
-  assert.match(read.error, /Ledger/)
-  assert.equal((await run('glob', { pattern: '**/*', path: archiveRoot }, reader)).ran, false)
-  assert.equal((await run('grep', { pattern: 'books', path: archiveRoot }, reader)).ran, false)
 })
 
 test('a walk of the archive stays closed while a private Bot\'s memory is still on its way there', async (t) => {

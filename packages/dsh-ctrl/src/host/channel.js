@@ -30,9 +30,6 @@ const invalid = message => Object.assign(new Error(message), { code: 'bot/invali
 // any other error is a refusal whose message is meant for the user.
 const isInternal = error => error instanceof TypeError || error instanceof ReferenceError || error instanceof RangeError
   || error instanceof SyntaxError || (typeof error?.code === 'string' && /^E[A-Z_]+$/.test(error.code))
-const MEMORY_LIMIT_SCOPES = new Set(['group', 'bot', 'team'])
-const MEMORY_LIMIT_MIN = 1_000
-const MEMORY_LIMIT_MAX = 200_000
 
 export function errorCode(error) {
   if (typeof error?.code === 'string' && error.code.startsWith('bot/')) return error.code
@@ -118,8 +115,8 @@ export function install(rt) {
     prefs: state.prefs,
     // Whether a Desktop window should serve Bot browser reads (see browser.js).
     browser: rt.browserEnabled,
-    // False when config.memory turns memory off: no Memory row or panel.
-    memory: rt.memoryEnabled !== false,
+    // Native upstream memory was replaced by peer plugin dsh-memory.
+    memory: false,
     // True when peer plugin dsh-memory exposes its public Cordis service.
     dshMemory: rt.memoryBridge?.isAvailable?.() === true,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
@@ -129,13 +126,10 @@ export function install(rt) {
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
   })
-  // What changes without a new revision, sent with every state answer. `learning`:
-  // each Bot's pending skill proposals; `learningSettled`: the answered ones of its
-  // current chat part. `memoryNews`:
-  // per Bot or group chat, its latest memory change; `memoryReviews`: memory reviews waiting or
-  // running; `work`: per Bot, the turn it runs and its tool; per group, the members whose
-  // turn there runs; the approvals waiting; per Bot, who it waits for to hand back work;
-  // and per Session, when its running turn began.
+  // What changes without a new revision, sent with every state answer. `work`: per Bot,
+  // the turn it runs and its tool; per group, the members whose turn there runs; the
+  // approvals waiting; per Bot, who it waits for to hand back work; and per Session, when
+  // its running turn began.
   const live = () => {
     const approvals = rt.approvalsView()
     const ctrlLive = rt.ctrlLiveSummaries?.({ approvals })
@@ -144,10 +138,6 @@ export function install(rt) {
       work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals, waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {} },
       ctrlInbox: ctrlLive?.ctrlInbox ?? rt.ctrlInboxSummary?.() ?? { total: 0, counts: { approvals: 0, tickets: 0, memory: 0 } },
       ctrlWorkflows: ctrlLive?.ctrlWorkflows ?? rt.ctrlWorkflowsSummary?.() ?? { activeCount: 0, runningCount: 0, waitingCount: 0, items: [] },
-      memoryNews: rt.memoryNews(),
-      memoryReviews: rt.memoryReviews(),
-      learning: rt.learningView(),
-      learningSettled: rt.learningSettledView(),
       connectors: rt.connectorsView(),
       capabilityStatuses: rt.capabilityStatusesView(),
       phone: rt.phoneView(),
@@ -175,7 +165,7 @@ export function install(rt) {
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
-  const READS = new Set(['state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'group-rows', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'ctrl-memory-overview', 'ctrl-memory-read', 'ctrl-inbox', 'ctrl-workflows', 'ctrl-scheduled-workflows', 'ctrl-decision-cards', 'ctrl-ticket-usage', 'ctrl-models-get'])
+  const READS = new Set(['state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'group-rows', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'ctrl-memory-overview', 'ctrl-memory-read', 'ctrl-inbox', 'ctrl-workflows', 'ctrl-scheduled-workflows', 'ctrl-decision-cards', 'ctrl-ticket-usage', 'ctrl-models-get'])
 
   async function setPrefs(body) {
     if (body.theme !== undefined) {
@@ -223,15 +213,6 @@ export function install(rt) {
     if (body.enterToSend !== undefined) {
       if (body.enterToSend === false) state.prefs.enterToSend = false
       else if (body.enterToSend === true || body.enterToSend === null) delete state.prefs.enterToSend
-    }
-    if (body.memoryAutoRecall !== undefined) {
-      if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
-      else delete state.prefs.memoryAutoRecall
-    }
-    if (body.memoryLimits !== undefined) {
-      const sizes = Object.entries(body.memoryLimits ?? {}).filter(([scope, size]) => MEMORY_LIMIT_SCOPES.has(scope) && Number.isInteger(size) && size >= MEMORY_LIMIT_MIN && size <= MEMORY_LIMIT_MAX)
-      if (sizes.length === 0) delete state.prefs.memoryLimits
-      else state.prefs.memoryLimits = { ...state.prefs.memoryLimits, ...Object.fromEntries(sizes) }
     }
     return rt.save()
   }
@@ -550,20 +531,6 @@ export function install(rt) {
         case 'schedule-delete':
           await rt.load()
           return ok(await rt.scheduleEndpoint(endpoint, body))
-        case 'memory-view':
-        case 'memory-ask':
-        case 'memory-pin':
-        case 'memory-tidy-undo':
-        case 'memory-layer':
-        case 'memory-move':
-        case 'memory-forget':
-        case 'memory-history':
-        case 'memory-restore':
-          await rt.load()
-          return ok(await rt.memoryEndpoint(endpoint, body))
-        case 'learning-answer':
-          await rt.load()
-          return ok(await rt.learningEndpoint(endpoint, body))
         // The mobile API (mobile.js).
         case 'hello':
         case 'notices':
@@ -571,8 +538,6 @@ export function install(rt) {
         case 'room-chat':
         case 'image':
         case 'usage-summary':
-        case 'memory-edit':
-        case 'memory-add':
           await rt.load()
           return ok(await rt.mobileEndpoint(endpoint, body))
         case 'answer-question': {
