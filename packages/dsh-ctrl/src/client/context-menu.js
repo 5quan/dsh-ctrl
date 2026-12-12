@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useR
 import { inkFill } from './inks.js'
 import { isMainOf } from './sources.js'
 import { currentPart } from './text.js'
-import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, PeopleIcon, SignOutIcon } from './icons.js'
+import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { useEscape } from './overlay-hooks.js'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
@@ -118,10 +118,6 @@ function SectionMenu({ menu, roster, actions, leaving }) {
         type: 'button', role: 'menuitem',
         onClick: () => { actions.closeMenu(); actions.openNewChat('create', sec.id) },
       }, h(PlusIcon), h('span', { className: 'bt-menu-label' }, t('Create new Bot'))),
-      h('button', {
-        type: 'button', role: 'menuitem',
-        onClick: () => { actions.closeMenu(); actions.openNewChat('group', sec.id) },
-      }, h(PeopleIcon), h('span', { className: 'bt-menu-label' }, t('Create group chat'))),
       candidates.length > 0 ? h(Fragment, null,
         h('div', { className: 'bt-menu-sep', role: 'separator' }),
         h('div', { className: 'bt-menu-sub-head' }, t('Add existing')),

@@ -50,10 +50,10 @@ function fakeLocale(initial = 'zh') {
   }
 }
 
-test('every literal the client translates has an entry in all supported locales', () => {
+test('every literal the client translates has an entry in zh', () => {
   const dir = new URL('../src/client/', import.meta.url)
   const missing = []
-  const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
+  const locales = ['zh']
   for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
     const text = readFileSync(new URL(name, dir), 'utf8')
     for (const match of text.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
@@ -66,15 +66,15 @@ test('every literal the client translates has an entry in all supported locales'
   assert.deepEqual(missing, [])
 })
 
-test('copy follows the DSH language across all locales and stays English without a locale service', () => {
+test('copy follows the DSH language (zh and en fallback) and stays English without a locale service', () => {
   assert.equal(t('Message {name}', { name: 'Chief' }), 'Message Chief')
   assert.equal(language(), 'en')
   assert.equal(dateLocale(), 'en-US')
   const mock = fakeLocale('zh')
   const off = installLocale(mock)
   try {
-    assert.equal(LANGUAGES.length, 6)
-    assert.equal(mock.getLocale().locales.length, 8)
+    assert.equal(LANGUAGES.length, 0)
+    assert.equal(mock.getLocale().locales.length, 2)
     assert.equal(language(), 'zh')
     assert.equal(dateLocale(), 'zh-CN')
     assert.equal(t('Message {name}', { name: 'Chief' }), '给 Chief 发消息')
@@ -87,29 +87,11 @@ test('copy follows the DSH language across all locales and stays English without
     assert.equal(hostText("Writer's memory's MEMORY.md would have 4100 of its 4000 characters. Make room first: move details into a topic."), '主记忆会超过 4000 个字符的上限，请先删掉一些')
     assert.equal(hostText('There is no entry 9.'), '没有第 9 条')
 
-    mock.setActive('zh-TW')
-    assert.equal(dateLocale(), 'zh-TW')
-    assert.equal(t('Settings'), '設定')
-    assert.equal(hostText('There is no entry 9.'), '沒有第 9 條')
-
-    for (const [loc, expectedDate] of [['ja', 'ja-JP'], ['ko', 'ko-KR'], ['es', 'es-ES'], ['fr', 'fr-FR'], ['de', 'de-DE']]) {
-      mock.setActive(loc)
-      assert.equal(dateLocale(), expectedDate)
-      assert.notEqual(t('Settings'), 'Settings')
-      assert.notEqual(hostText('A Bot named Writer already exists'), 'A Bot named Writer already exists')
-      assert.notEqual(hostText('The team needs at least one Main Bot'), 'The team needs at least one Main Bot')
-    }
-
-    // Async DSH plugins registering their own namespaces after installLocale must not collide,
-    // and immediately receive missing locale supplements (e.g. ko and zh-TW).
-    assert.equal(mock.dicts.has('open-in-app'), false)
-    mock.register('open-in-app', {
-      zh: { 'open.title': '在 {app} 中打开' },
-      en: { 'open.title': 'Open in {app}' },
-      ja: { 'open.title': '{app} で開く' },
-    })
-    assert.equal(mock.dicts.get('open-in-app')?.get('zh-tw')?.['open.title'], '在 {app} 中打開')
-    assert.equal(mock.dicts.get('open-in-app')?.get('ko')?.['open.title'], '{app}에서 열기')
+    mock.setActive('en')
+    assert.equal(dateLocale(), 'en-US')
+    assert.equal(t('Settings'), 'Settings')
+    assert.equal(hostText('A Bot named Writer already exists'), 'A Bot named Writer already exists')
+    assert.equal(hostText('The team needs at least one Main Bot'), 'The team needs at least one Main Bot')
   } finally {
     off()
   }

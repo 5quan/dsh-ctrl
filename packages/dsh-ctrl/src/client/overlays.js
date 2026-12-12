@@ -8,7 +8,6 @@ import { SettingsDialog } from './settings.js'
 import { ContextMenu } from './context-menu.js'
 import { PANEL_LINGER_MS, BotPanel } from './browser-pane.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
-import { MemoryDialog } from './memory-panel.js'
 import { CtrlMemoryDialog } from './ctrl/memory-panel.js'
 import { CtrlInboxDialog } from './ctrl/inbox-panel.js'
 import { CtrlWorkflowDialog } from './ctrl/workflow-panel.js'
@@ -73,9 +72,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     ui.voice ? createPortal(h(VoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus }), document.body) : null,
     menu ? createPortal(h(ContextMenu, { key: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`, menu, roster, actions, useWork, leaving: menuLeaving }), document.body) : null,
     settings ? createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, leaving: settingsLeaving }), document.body) : null,
-    owner ? createPortal(roster.dshMemory === true
-      ? h(CtrlMemoryDialog, { key: owner.id, owner, initialTab: ui.memoryTab ?? null, actions, leaving: memoryLeaving })
-      : h(MemoryDialog, { key: owner.id, owner, actions, leaving: memoryLeaving }), document.body) : null,
+    owner && roster.dshMemory === true
+      ? createPortal(h(CtrlMemoryDialog, { key: owner.id, owner, initialTab: ui.memoryTab ?? null, actions, leaving: memoryLeaving }), document.body)
+      : null,
     inboxOpen ? createPortal(h(CtrlInboxDialog, { roster, actions, leaving: inboxLeaving }), document.body) : null,
     workflowsOpen ? createPortal(h(CtrlWorkflowDialog, { roster, actions, leaving: workflowsLeaving }), document.body) : null)
 }

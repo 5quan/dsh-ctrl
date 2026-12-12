@@ -33,8 +33,6 @@ export const CAPABILITIES = [
   'views',
   'approvals',
   'stop-member-work',
-  'memory',
-  'memory-edit',
   'usage-summary',
   'stop-chat',
   'row-meta',
@@ -249,7 +247,7 @@ export function install(rt) {
       seq,
       revision: state.revision,
       readOnly: rt.readOnly() ?? null,
-      memory: rt.memoryEnabled !== false,
+      memory: false,
       feed: 'api/bot/feed',
     }
   }
@@ -315,10 +313,6 @@ export function install(rt) {
       running: running.length > 0,
       speaking: running.map(([, round]) => round.slots?.find(slot => slot.status === 'speaking')?.id ?? round.speaking).find(Boolean) ?? null,
     }
-  }
-
-  function memoryTarget(body) {
-    return body.roomId !== undefined && body.roomId !== null ? { roomId: String(body.roomId) } : { botId: String(body.botId ?? '') }
   }
 
   async function usageSummary(body) {
@@ -406,8 +400,6 @@ export function install(rt) {
       case 'room-chat': return roomChat(body)
       case 'image': return image(body)
       case 'usage-summary': return usageSummary(body)
-      case 'memory-edit': return rt.memoryEdit({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text, next: body.next })
-      case 'memory-add': return rt.memoryAdd({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text })
       default: throw Object.assign(new Error(`Unknown endpoint ${endpoint}`), { code: 'bot/not-found' })
     }
   }

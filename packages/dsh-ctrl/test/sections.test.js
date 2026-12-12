@@ -280,15 +280,14 @@ test('section-add menu offers both creating a new Bot/group in the section and a
     walk(node.props?.children)
   }
   walk(tree)
-  // 2 create buttons (Create new Bot, Create group chat) + 3 existing candidates (Writer, Editor, Video Room)
-  assert.equal(buttons.length, 5)
+  // 1 create button (Create new Bot; group chat creation is hidden) + 3 existing candidates (Writer, Editor, Video Room)
+  assert.equal(buttons.length, 4)
   buttons[0].props.onClick()
-  buttons[1].props.onClick()
-  assert.deepEqual(opened, [['create', 'sec-1'], ['group', 'sec-1']])
+  assert.deepEqual(opened, [['create', 'sec-1']])
 
   // Writer is already in sec-1, so clicking toggles it out (null); Editor is not, so clicking moves it into sec-1
+  buttons[1].props.onClick()
   buttons[2].props.onClick()
-  buttons[3].props.onClick()
   assert.deepEqual(JSON.parse(JSON.stringify(flagged)), [['writer', { sectionId: null }], ['editor', { sectionId: 'sec-1' }]])
 
   // Collapsed section in TeamSidebar keeps the active conversation peeking out

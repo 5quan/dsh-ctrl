@@ -274,24 +274,6 @@ test('state can send photos by reference, and avatar sends each one', async (t) 
   assert.equal((await call('avatar', { botId: 'nobody' })).error.code, 'bot/not-found')
 })
 
-test('the user adds and edits memory entries directly, with the same checks as the tools', async (t) => {
-  const { call, stop } = start()
-  t.after(stop)
-  const { writer, room } = await team(call)
-  const added = (await call('memory-add', { botId: writer.id, text: 'Prefers short drafts' })).value
-  assert.deepEqual(added.entries.map(entry => [entry.scope, entry.text, entry.by]), [['own', 'Prefers short drafts', 'user']])
-  const edited = (await call('memory-edit', { botId: writer.id, scope: 'own', text: 'Prefers short drafts', next: 'Prefers drafts under one page' })).value
-  assert.deepEqual(edited.entries.map(entry => entry.text), ['Prefers drafts under one page'])
-  const refused = await call('memory-edit', { botId: writer.id, scope: 'own', text: 'Prefers drafts under one page', next: 'sk-' + 'abcdefghijklmnopqrstuvwxyz0123456789' })
-  assert.equal(refused.ok, false)
-  assert.equal(refused.error.code, 'bot/invalid')
-  assert.equal((await call('memory-edit', { botId: writer.id, scope: 'own', text: 'not there', next: 'x' })).ok, false)
-  const group = (await call('memory-add', { roomId: room.id, text: 'Launch is on Friday' })).value
-  assert.deepEqual(group.entries.map(entry => [entry.scope, entry.text]), [['group', 'Launch is on Friday']])
-  const forgot = (await call('memory-forget', { botId: writer.id, scope: 'own', text: 'Prefers drafts under one page' })).value
-  assert.deepEqual(forgot.entries, [])
-})
-
 test('usage-summary adds up a Bot\'s tokens for the last day, week and month, and by model', async (t) => {
   const { call, rt, stop } = start()
   t.after(stop)

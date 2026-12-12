@@ -196,7 +196,7 @@ test('a plugin loaded again gives a live Bot Session its tools before its next r
     },
     on: () => () => {},
   }
-  const served = ['read', 'subagent', 'workflow', 'message_bot', 'remember', 'recall', 'request_secret']
+  const served = ['read', 'subagent', 'workflow', 'message_bot', 'list_bots', 'ask_user', 'request_secret']
   const first = await loadPlugin(dsh, home, { served })
   await settle(() => registered.includes('message_bot'))
   await first.ctx.dispose()
@@ -207,7 +207,7 @@ test('a plugin loaded again gives a live Bot Session its tools before its next r
   const second = await loadPlugin(dsh, home, { served })
   cleanup(t, home, second.ctx)
   await settle(() => registered.includes('message_bot'))
-  for (const name of ['remember', 'recall', 'request_secret']) assert.equal(registered.includes(name), true, name)
+  for (const name of ['list_bots', 'ask_user', 'request_secret']) assert.equal(registered.includes(name), true, name)
   // The delegation tools a Bot Session must not use stay masked.
   assert.equal(denied.includes('subagent'), true)
   assert.equal(denied.includes('workflow'), true)
@@ -220,15 +220,14 @@ test('a tool whose registration failed is tried again, and another Agent is not 
   dsh.agentOf('b', { status: 'idle' })
   const registered = { gb: [], b: [] }
   const attempts = { gb: [], b: [] }
-  let rememberFailures = 0
+  let ready = false
   for (const id of ['gb', 'b']) {
     dsh.agentOf(id).ctx = {
       tools: {
         register: (def) => {
           attempts[id].push(def.name)
-          // The first attempt happens while the Agent cannot take it yet.
-          if (id === 'gb' && def.name === 'remember' && rememberFailures < 1) {
-            rememberFailures += 1
+          // Attempts before the Agent is ready fail; it must not count as added.
+          if (id === 'gb' && def.name === 'list_bots' && !ready) {
             throw new Error('the Agent is not ready for scoped tools yet')
           }
           registered[id].push(def.name)
@@ -241,19 +240,21 @@ test('a tool whose registration failed is tried again, and another Agent is not 
   }
   const { ctx, rt } = await loadPlugin(dsh, home)
   cleanup(t, home, ctx)
-  // The scope was built once and 'remember' was refused; it must not count as added.
-  await settle(() => attempts.gb.includes('remember'))
-  assert.equal(registered.gb.includes('remember'), false)
-  // The next sync tries it again, and this time it lands.
+  // The scope was built and 'list_bots' was refused; it must not count as added.
+  await settle(() => attempts.gb.includes('list_bots'))
+  assert.equal(registered.gb.includes('list_bots'), false)
+  const beforeReady = attempts.gb.filter(name => name === 'list_bots').length
+  // The next sync tries it again once ready, and this time it lands.
+  ready = true
   rt.syncScopedTools()
-  assert.equal(registered.gb.includes('remember'), true)
-  const settled = attempts.gb.filter(name => name === 'remember').length
-  assert.equal(settled, 2)
+  assert.equal(registered.gb.includes('list_bots'), true)
+  const settled = attempts.gb.filter(name => name === 'list_bots').length
+  assert.equal(settled, beforeReady + 1)
   rt.syncScopedTools()
-  assert.equal(attempts.gb.filter(name => name === 'remember').length, settled)
+  assert.equal(attempts.gb.filter(name => name === 'list_bots').length, settled)
   // The other Agent got the tool once, and was not touched by the retry.
-  assert.equal(registered.b.includes('remember'), true)
-  assert.equal(attempts.b.filter(name => name === 'remember').length, 1)
+  assert.equal(registered.b.includes('list_bots'), true)
+  assert.equal(attempts.b.filter(name => name === 'list_bots').length, 1)
 })
 
 test('a running group turn that ends after the reload still posts its reply to the group', async (t) => {
