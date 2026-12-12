@@ -158,6 +158,7 @@ export function createToolsApi({
             dateFrom,
             dateTo,
             limit,
+            scope,
           })
           : []
         const entityHits = rawQuery && entityApi?.searchEntities
@@ -214,7 +215,7 @@ export function createToolsApi({
               })),
             ],
             vectorHits.map(vh => ({
-              key: vh.docKey,
+              key: vh.kind === 'journal' && vh.logicalDate ? `journal:${vh.logicalDate}` : vh.docKey,
               kind: vh.kind,
               title: vh.title || vh.docKey,
               snippet: vh.snippet,
@@ -337,14 +338,15 @@ export function createToolsApi({
         if (effectiveModeOf(exec.agent?.id) === 'off') {
           return 'Memory is disabled (mode=off) for this session.'
         }
+        const scope = sessionScopeOf(exec.agent?.id)
         const date = args.date?.trim()
         if (!date) {
-          const dates = journalApi.listJournalDates(config.home)
+          const dates = journalApi.listJournalDates(config.home, { scope })
           return dates.length > 0
             ? `Available journal dates (${dates.length}): ${dates.join(', ')}`
             : 'No daily journals have been generated yet.'
         }
-        const content = journalApi.readJournal(config.home, date)
+        const content = journalApi.readJournal(config.home, date, { scope })
         if (!content) {
           return `No journal found for ${date}.`
         }
@@ -629,7 +631,7 @@ export function createToolsApi({
 
     defineMemoryTool({
       name: 'memory_forget',
-      description: 'Actively forget memories requested by the user: permanently deletes matching messages from archive and FTS5, rejects matching buffer items, redacts matching lines in daily journals, entities, lessons, and history index, removes matching entries from PROFILE.md and retired.jsonl, and invalidates snapshots.',
+      description: 'Actively forget memories requested by the user: permanently deletes matching messages from archive and FTS5, rejects matching buffer items, redacts matching lines in daily journals, entities, lessons, and history index, removes matching entries from PROFILE.md and retired.jsonl, clears matching commitments, reconciles vector embeddings, and invalidates snapshots.',
       parameters: {
         anchor: { type: 'string', description: 'Exact chat:// anchor to forget.' },
         date: { type: 'string', description: 'Optional logical date filter (YYYY-MM-DD).' },
@@ -679,6 +681,7 @@ export function createToolsApi({
           keyword: cleanKeyword,
           sessionId: cleanSessionId,
           todayDate,
+          scope,
         })
 
         const redactedEntities = entityApi
@@ -731,6 +734,19 @@ export function createToolsApi({
           })
           : { removedCount: 0 }
 
+        const reconciledEmbeddings = vectorApi?.reconcileAfterForget
+          ? vectorApi.reconcileAfterForget({
+            scope,
+            anchors: anchorsToReject,
+            date: cleanDate,
+            affectedDates: [...new Set([...deleted.affectedDates, ...redactedJournals, ...(cleanDate ? [cleanDate] : [])])],
+            keyword: cleanKeyword,
+            redactedEntities: redactedEntities.updatedEntities,
+            redactedLessons: redactedLessons.updatedLessons,
+            profileChanged: redactedProfile.changed === true || redactedProfile.removedIds.length > 0,
+          })
+          : { synced: false, updated: 0, removed: 0 }
+
         contextApi.invalidateSnapshots()
 
         return [
@@ -743,6 +759,7 @@ export function createToolsApi({
           `Removed ${redactedProfile.removedIds.length} profile entry(s)${redactedProfile.skippedPinnedIds.length > 0 ? ` (skipped pinned: ${redactedProfile.skippedPinnedIds.join(', ')}; pass force=true to delete)` : ''}.`,
           `Purged ${purgedRetired.purgedCount} retired record(s).`,
           `Cleared ${clearedCommitments.removedCount} commitment(s).`,
+          `Reconciled embeddings (updated=${reconciledEmbeddings.updated}, removed=${reconciledEmbeddings.removed + (deleted.deletedEmbeddings ?? 0)}).`,
         ].join(' ')
       },
     }),

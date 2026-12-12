@@ -266,6 +266,7 @@ export function createMemoryStore(dbPath) {
     LIMIT ?
   `)
   const stmtHasAnchorForDate = db.prepare('SELECT 1 AS ok FROM messages WHERE anchor = ? AND logical_date = ? LIMIT 1')
+  const stmtHasAnchorForDateAndScope = db.prepare('SELECT 1 AS ok FROM messages WHERE anchor = ? AND logical_date = ? AND scope = ? LIMIT 1')
   const stmtMessagesForDate = db.prepare(`
     SELECT * FROM messages
     WHERE logical_date = ? AND scope = ?
@@ -495,7 +496,10 @@ export function createMemoryStore(dbPath) {
     }
   }
 
-  function hasAnchorForDate(anchor, logicalDate) {
+  function hasAnchorForDate(anchor, logicalDate, scope) {
+    if (typeof scope === 'string' && scope !== '') {
+      return stmtHasAnchorForDateAndScope.get(anchor, logicalDate, scope) !== undefined
+    }
     return stmtHasAnchorForDate.get(anchor, logicalDate) !== undefined
   }
 
@@ -781,16 +785,41 @@ export function createMemoryStore(dbPath) {
     embeddingVersion += 1
   }
 
-  function listEmbeddingHashes({ scope } = {}) {
-    const sql = scope
-      ? 'SELECT doc_key, text_hash, dims FROM embeddings WHERE scope = ? ORDER BY doc_key ASC'
-      : 'SELECT doc_key, text_hash, dims FROM embeddings ORDER BY doc_key ASC'
-    const rows = scope ? db.prepare(sql).all(scope) : db.prepare(sql).all()
+  function listEmbeddingHashes({ scope, kinds } = {}) {
+    const where = []
+    const args = []
+    if (scope) {
+      where.push('scope = ?')
+      args.push(scope)
+    }
+    if (Array.isArray(kinds) && kinds.length > 0) {
+      where.push(`kind IN (${kinds.map(() => '?').join(', ')})`)
+      args.push(...kinds)
+    }
+    const sql = `SELECT doc_key, kind, text_hash, dims FROM embeddings${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY doc_key ASC`
+    const rows = db.prepare(sql).all(...args)
     return rows.map(row => ({
       docKey: row.doc_key,
+      kind: row.kind,
       textHash: row.text_hash,
       dims: row.dims,
     }))
+  }
+
+  function countEmbeddings({ scope, kinds } = {}) {
+    const where = []
+    const args = []
+    if (scope) {
+      where.push('scope = ?')
+      args.push(scope)
+    }
+    if (Array.isArray(kinds) && kinds.length > 0) {
+      where.push(`kind IN (${kinds.map(() => '?').join(', ')})`)
+      args.push(...kinds)
+    }
+    const sql = `SELECT COUNT(*) AS count FROM embeddings${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}`
+    const row = db.prepare(sql).get(...args)
+    return Number(row?.count ?? 0)
   }
 
   function getEmbeddingVersion() {
@@ -970,16 +999,24 @@ export function createMemoryStore(dbPath) {
       const matched = db.prepare(`SELECT id, anchor, logical_date FROM messages WHERE ${filterSql}`).all(...args)
       let deletedEmbeddings = 0
       if (date) {
-        deletedEmbeddings += db.prepare('DELETE FROM embeddings WHERE logical_date = ?').run(date).changes
+        if (scope) {
+          deletedEmbeddings += db.prepare('DELETE FROM embeddings WHERE logical_date = ? AND scope = ?').run(date, scope).changes
+        } else {
+          deletedEmbeddings += db.prepare('DELETE FROM embeddings WHERE logical_date = ?').run(date).changes
+        }
       }
       if (keyword) {
         const pat = likeEscape(keyword)
-        deletedEmbeddings += db.prepare("DELETE FROM embeddings WHERE snippet LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\'").run(pat, pat).changes
+        if (scope) {
+          deletedEmbeddings += db.prepare("DELETE FROM embeddings WHERE (scope = ? OR kind IN ('entity', 'lesson', 'profile')) AND (snippet LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')").run(scope, pat, pat).changes
+        } else {
+          deletedEmbeddings += db.prepare("DELETE FROM embeddings WHERE snippet LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\'").run(pat, pat).changes
+        }
       }
       if (deletedEmbeddings > 0) embeddingVersion += 1
       if (matched.length === 0) {
         db.exec('COMMIT')
-        return { deletedCount: 0, deletedAnchors: [], affectedDates: [] }
+        return { deletedCount: 0, deletedAnchors: [], affectedDates: [], deletedEmbeddings }
       }
       db.prepare(`DELETE FROM messages WHERE ${filterSql}`).run(...args)
       db.exec('COMMIT')
@@ -987,6 +1024,7 @@ export function createMemoryStore(dbPath) {
         deletedCount: matched.length,
         deletedAnchors: matched.map(row => row.anchor),
         affectedDates: [...new Set(matched.map(row => row.logical_date))].sort(),
+        deletedEmbeddings,
       }
     } catch (error) {
       try { db.exec('ROLLBACK') } catch {}
@@ -1210,6 +1248,7 @@ export function createMemoryStore(dbPath) {
     upsertEmbedding,
     listEmbeddings,
     listEmbeddingHashes,
+    countEmbeddings,
     getEmbeddingVersion,
     deleteEmbedding,
     clearEmbeddings,

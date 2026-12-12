@@ -280,8 +280,8 @@ export function createDreamApi({
     })
   }
 
-  function listNewJournalsSince(meta, todayDate) {
-    const dates = journalApi.listJournalDates(config.home).filter(d => d < todayDate)
+  function listNewJournalsSince(meta, todayDate, scope = 'default') {
+    const dates = journalApi.listJournalDates(config.home, { scope }).filter(d => d < todayDate)
     const watermarkDate = meta?.lastProcessedJournalDate
     if (!watermarkDate) return dates
     return dates.filter(d => d > watermarkDate)
@@ -307,7 +307,7 @@ export function createDreamApi({
         if (elapsedDays < config.dream.intervalDays) return false
       }
     }
-    const newJournals = listNewJournalsSince(meta, todayDate)
+    const newJournals = listNewJournalsSince(meta, todayDate, scope)
     return newJournals.length >= config.dream.minNewJournals
   }
 
@@ -852,9 +852,9 @@ export function createDreamApi({
         producer,
       })
       if (!created.duplicate) {
-        const verifiedAnchor = typeof p.evidenceAnchor === 'string' && p.evidenceAnchor.trim() !== ''
-          ? (store.getMessageByAnchor?.(p.evidenceAnchor.trim()) ? p.evidenceAnchor.trim() : '')
-          : ''
+        const anchorCandidate = typeof p.evidenceAnchor === 'string' ? p.evidenceAnchor.trim() : ''
+        const anchorMsg = anchorCandidate !== '' ? store.getMessageByAnchor?.(anchorCandidate) : null
+        const verifiedAnchor = anchorMsg && (!anchorMsg.scope || anchorMsg.scope === scope) ? anchorCandidate : ''
         const canAutoCommitCard = Boolean(
           config.dream?.autoCommitCards !== false
           && p.op === 'add'
@@ -1134,8 +1134,8 @@ export function createDreamApi({
       const retiredRecords = profileApi.readRetiredRecords(config.home)
       const entities = entityApi ? entityApi.listEntities(config.home) : []
       const lessons = lessonApi ? lessonApi.listLessons(config.home) : []
-      const allJournalDates = journalApi.listJournalDates(config.home).filter(d => d < todayDate)
-      const newJournals = listNewJournalsSince(meta, todayDate)
+      const allJournalDates = journalApi.listJournalDates(config.home, { scope }).filter(d => d < todayDate)
+      const newJournals = listNewJournalsSince(meta, todayDate, scope)
       const allBufferItems = bufferApi.listItems({ scope })
 
       // Stage 2: Gather
@@ -1148,16 +1148,20 @@ export function createDreamApi({
       const maxJournalChars = config.dream?.maxJournalChars ?? 8000
       const recentJournalDates = (newJournals.length > 0 ? newJournals : allJournalDates).slice(-maxJournalsPerRun)
       const recentJournalsText = recentJournalDates
-        .map(d => `### ${d}\n${condenseJournalForDream(journalApi.readJournal(config.home, d), maxJournalChars)}`)
+        .map(d => `### ${d}\n${condenseJournalForDream(journalApi.readJournal(config.home, d, { scope }), maxJournalChars)}`)
         .join('\n\n')
       const recentCorrections = allBufferItems.filter(
         item => item.source_type === 'correction' && (item.status === 'pending' || item.status === 'approved' || item.status === 'committed'),
       )
 
-      const builtMonths = new Set((historyApi?.listHistoryMonths?.() ?? []).map(m => m.month))
-      const missingHistoryMonths = [...new Set(allJournalDates.map(d => d.slice(0, 7)))]
-        .filter(month => !builtMonths.has(month))
-        .sort()
+      const builtMonths = scope === 'default'
+        ? new Set((historyApi?.listHistoryMonths?.() ?? []).map(m => m.month))
+        : new Set()
+      const missingHistoryMonths = scope === 'default'
+        ? [...new Set(allJournalDates.map(d => d.slice(0, 7)))]
+          .filter(month => !builtMonths.has(month))
+          .sort()
+        : []
 
       // Stage 3: Consolidate (Rule + optional LLM)
       const { candidates: ruleCandidates, diagnostics } = collectRuleProposals({
@@ -1320,11 +1324,14 @@ export function createDreamApi({
       if (!dryRun) {
 
         // Stage 4: Prune — immediately rebuild missing or stale history index months
-        const staleMonths = historyApi?.findStaleHistoryMonths ? historyApi.findStaleHistoryMonths() : []
-        const rebuildMonths = [...new Set([...missingHistoryMonths, ...staleMonths])].sort()
+        const staleMonths = scope === 'default' && historyApi?.findStaleHistoryMonths ? historyApi.findStaleHistoryMonths() : []
+        const rebuildMonths = scope === 'default'
+          ? [...new Set([...missingHistoryMonths, ...staleMonths])].sort()
+          : []
         let rebuiltAnyHistory = false
         if (
-          rebuildMonths.length > 0
+          scope === 'default'
+          && rebuildMonths.length > 0
           && historyApi
           && config.sections.historyOverview.enabled
           && resolveModelSelection(ctx, config, 'digest')

@@ -179,17 +179,17 @@ export function createBriefingApi({
 
   function getMorningBriefing({ date, scope = 'default', excludeProducers = [] } = {}) {
     const todayDate = date || currentLogicalDate()
-    const journalDates = journalApi.listJournalDates(config.home).filter(d => d < todayDate)
+    const journalDates = journalApi.listJournalDates(config.home, { scope }).filter(d => d < todayDate)
     const yesterdayDate = journalDates.at(-1) ?? null
 
     let yesterday = null
     if (yesterdayDate) {
-      const raw = journalApi.readJournal(config.home, yesterdayDate)
+      const raw = journalApi.readJournal(config.home, yesterdayDate, { scope })
       if (raw) {
         yesterday = {
           date: yesterdayDate,
           diffDays: dateDiffDays(yesterdayDate, todayDate),
-          path: journalApi.journalPath(config.home, yesterdayDate),
+          path: journalApi.journalPath(config.home, yesterdayDate, { scope }),
           highlights: extractJournalHighlights(raw),
         }
       }
@@ -214,7 +214,7 @@ export function createBriefingApi({
         if (entry.status === 'running') {
           return typeof entry.leaseExpiresAt !== 'number' || entry.leaseExpiresAt <= nowMs
         }
-        return entry.status === 'pending' && journalApi.readJournal(config.home, entry.logicalDate) === ''
+        return entry.status === 'pending' && journalApi.readJournal(config.home, entry.logicalDate, { scope }) === ''
       })
       : []
 

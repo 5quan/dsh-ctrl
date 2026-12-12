@@ -274,7 +274,7 @@ export function createContextApi({
     } catch {}
   }
 
-  function buildFrozenSection(todayDate, { scene = 'work', briefingToolVisible = true } = {}) {
+  function buildFrozenSection(todayDate, { scene = 'work', scope = 'default', briefingToolVisible = true } = {}) {
     const blocks = []
 
     if (config.sections.profile.enabled) {
@@ -291,11 +291,11 @@ export function createContextApi({
     if (scene === 'chat') {
       blocks.push('## 当前场景模式：聊天模式（Chat）\n当前聚焦跨场景个人偏好、称呼与边界；工作日报、项目实体与技术避坑的自动注入已静默，除非用户主动提及，禁止主动带出工作/历史项目内容。')
     } else {
-      const allDates = journalApi.listJournalDates(config.home).filter(date => date < todayDate)
+      const allDates = journalApi.listJournalDates(config.home, { scope }).filter(date => date < todayDate)
       const yesterdayDate = allDates.at(-1)
 
       if (config.sections.yesterday.enabled && yesterdayDate) {
-        const yRaw = journalApi.readJournal(config.home, yesterdayDate).trim()
+        const yRaw = journalApi.readJournal(config.home, yesterdayDate, { scope }).trim()
         if (yRaw !== '') {
           const diff = dateDiffDays(yesterdayDate, todayDate)
           const label = diff === 1 ? '昨天' : `最近日报 · ${diff} 天前`
@@ -314,13 +314,14 @@ export function createContextApi({
           yesterdayDate,
           recentDaysCount: config.sections.recentDays.days,
           maxTokens: config.sections.recentDays.maxTokens,
+          scope,
         })
         if (recent !== '') {
           blocks.push(`## 近 ${config.sections.recentDays.days} 天记忆要点\n${recent}`)
         }
       }
 
-      if (config.sections.historyOverview.enabled) {
+      if (scope === 'default' && config.sections.historyOverview.enabled) {
         const overview = readOptionalFile(join(config.home, HISTORY_ABSTRACT_FILE))
         if (overview !== '') {
           blocks.push(`## 历史总览地图\n${clipToTokens(
@@ -382,6 +383,7 @@ export function createContextApi({
 
     const todayDate = currentLogicalDate()
     const scene = effectiveScene(sessionId)
+    const scope = store.getSessionState(sessionId)?.scope ?? 'default'
     const briefingToolVisible = typeof options.briefingToolVisible === 'boolean'
       ? options.briefingToolVisible
       : detectBriefingToolVisible(ctx, options.agent, options.toolSet)
@@ -400,6 +402,7 @@ export function createContextApi({
             meta: savedMeta && typeof savedMeta === 'object'
               ? {
                 scene: savedMeta.scene ?? scene,
+                scope: savedMeta.scope ?? scope,
                 briefingToolVisible: savedMeta.briefingToolVisible ?? disk.includes('`memory_briefing`'),
                 contentHash: savedMeta.contentHash ?? sha256Text(disk),
                 createdAt: savedMeta.createdAt ?? now,
@@ -409,6 +412,7 @@ export function createContextApi({
               }
               : {
                 scene,
+                scope,
                 briefingToolVisible: disk.includes('`memory_briefing`'),
                 contentHash: sha256Text(disk),
                 createdAt: now,
@@ -427,20 +431,22 @@ export function createContextApi({
       const idleMinutes = config.snapshotRefreshIdleMinutes ?? 60
       const idleExceeded = idleMinutes > 0 && (now - entry.meta.lastSeenAt) >= idleMinutes * 60_000
       const sceneChanged = entry.meta.scene !== scene
+      const scopeChanged = (entry.meta.scope ?? 'default') !== scope
       const briefingVisibilityChanged = (entry.meta.briefingToolVisible ?? true) !== briefingToolVisible
 
-      if (sceneChanged || briefingVisibilityChanged || idleExceeded) {
-        const candidate = buildFrozenSection(todayDate, { scene, briefingToolVisible })
+      if (sceneChanged || scopeChanged || briefingVisibilityChanged || idleExceeded) {
+        const candidate = buildFrozenSection(todayDate, { scene, scope, briefingToolVisible })
         const candidateHash = sha256Text(candidate)
-        if (sceneChanged || briefingVisibilityChanged || candidateHash !== entry.meta.contentHash) {
+        if (sceneChanged || scopeChanged || briefingVisibilityChanged || candidateHash !== entry.meta.contentHash) {
           const nextMeta = {
             scene,
+            scope,
             briefingToolVisible,
             contentHash: candidateHash,
             createdAt: now,
             lastSeenAt: now,
             lastPersistedAt: now,
-            refreshCount: (entry.meta.refreshCount ?? 0) + (sceneChanged || briefingVisibilityChanged ? 0 : 1),
+            refreshCount: (entry.meta.refreshCount ?? 0) + (sceneChanged || scopeChanged || briefingVisibilityChanged ? 0 : 1),
           }
           persistSnapshot(sessionId, todayDate, candidate, nextMeta)
           return candidate
@@ -455,9 +461,10 @@ export function createContextApi({
       return entry.text
     }
 
-    const built = buildFrozenSection(todayDate, { scene, briefingToolVisible })
+    const built = buildFrozenSection(todayDate, { scene, scope, briefingToolVisible })
     const initialMeta = {
       scene,
+      scope,
       briefingToolVisible,
       contentHash: sha256Text(built),
       createdAt: now,
@@ -497,7 +504,7 @@ export function createContextApi({
 
   function collectUnseenPendingTranscript({ sessionId, scope, todayDate, currentGen, seenPendingDates }) {
     const pendingDates = (store.listPendingRolloverDates?.(todayDate, scope) ?? [])
-      .filter(date => date < todayDate && !seenPendingDates.has(date) && journalApi.readJournal(config.home, date) === '')
+      .filter(date => date < todayDate && !seenPendingDates.has(date) && journalApi.readJournal(config.home, date, { scope }) === '')
       .slice(-PENDING_TRANSCRIPT_MAX_DATES)
     if (pendingDates.length === 0) return { dates: [], lines: [] }
 

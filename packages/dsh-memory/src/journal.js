@@ -1,8 +1,24 @@
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteFile, clipText, dateDiffDays, estimateTokens } from './util.js'
 
 export const JOURNALS_DIR = 'journals'
+const WIN_RESERVED_SCOPE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+function normalizeScope(scope) {
+  return typeof scope === 'string' && scope.trim() !== '' ? scope.trim() : 'default'
+}
+
+function safeScopeDir(scope) {
+  const clean = normalizeScope(scope)
+  if (/^[a-zA-Z0-9_-]+$/.test(clean) && !WIN_RESERVED_SCOPE_RE.test(clean)) {
+    return clean
+  }
+  const base = clean.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'scope'
+  const hash = createHash('sha256').update(clean, 'utf8').digest('hex').slice(0, 8)
+  return `${base}_${hash}`
+}
 
 export const JOURNAL_SECTIONS = [
   '发生了什么',
@@ -16,17 +32,19 @@ export const JOURNAL_SECTIONS = [
 // Priority order when a single day exceeds token budget: lessons > decisions > open questions
 const RECENT_PRIORITY_SECTIONS = ['纠正与教训', '做出的决定', '悬而未决的问题']
 
-export function journalsDir(home) {
-  return join(home, JOURNALS_DIR)
+export function journalsDir(home, { scope = 'default' } = {}) {
+  const norm = normalizeScope(scope)
+  if (norm === 'default') return join(home, JOURNALS_DIR)
+  return join(home, JOURNALS_DIR, 'scopes', safeScopeDir(norm))
 }
 
-export function journalPath(home, date) {
-  return join(journalsDir(home), `${date}.md`)
+export function journalPath(home, date, { scope = 'default' } = {}) {
+  return join(journalsDir(home, { scope }), `${date}.md`)
 }
 
-export function listJournalDates(home) {
+export function listJournalDates(home, { scope = 'default' } = {}) {
   try {
-    return readdirSync(journalsDir(home))
+    return readdirSync(journalsDir(home, { scope }))
       .filter(name => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
       .map(name => name.slice(0, 10))
       .sort()
@@ -36,23 +54,24 @@ export function listJournalDates(home) {
   }
 }
 
-export function readJournal(home, date) {
+export function readJournal(home, date, { scope = 'default' } = {}) {
   try {
-    return readFileSync(journalPath(home, date), 'utf8')
+    return readFileSync(journalPath(home, date, { scope }), 'utf8')
   } catch (error) {
     if (error?.code === 'ENOENT') return ''
     throw error
   }
 }
 
-export async function writeJournalAtomic(home, date, content, { force = false } = {}) {
-  const existing = readJournal(home, date)
+export async function writeJournalAtomic(home, date, content, { force = false, scope = 'default' } = {}) {
+  const existing = readJournal(home, date, { scope })
   if (existing !== '' && !force) {
     return { written: false, reason: 'ALREADY_EXISTS' }
   }
   const normalized = `${String(content ?? '').trim()}\n`
-  await atomicWriteFile(journalPath(home, date), normalized)
-  return { written: true, path: journalPath(home, date) }
+  const targetPath = journalPath(home, date, { scope })
+  await atomicWriteFile(targetPath, normalized)
+  return { written: true, path: targetPath }
 }
 
 /**
@@ -60,21 +79,21 @@ export async function writeJournalAtomic(home, date, content, { force = false } 
  * Unambiguous shorthand `[#N]` anchors are repaired to `[chat://...#N]`; fabricated, ambiguous, or wrong-date
  * anchors are stripped and replaced with `[unverified]`.
  */
-export function verifyJournalAnchors(markdown, logicalDate, store) {
+export function verifyJournalAnchors(markdown, logicalDate, store, { scope } = {}) {
   const unverifiedAnchors = []
   const repairedAnchors = []
   let output = String(markdown ?? '')
 
   // First handle bracketed `[chat://...]` so we don't produce double brackets `[[unverified]]`
   output = output.replace(/\[(chat:\/\/[^\s\]\)\>,;'"`]+)\]/g, (full, anchor) => {
-    if (store.hasAnchorForDate(anchor, logicalDate)) return full
+    if (store.hasAnchorForDate(anchor, logicalDate, scope)) return full
     unverifiedAnchors.push(anchor)
     return '[unverified]'
   })
 
   // Then handle any bare `chat://...`
   output = output.replace(/chat:\/\/[^\s\]\)\>,;'"`]+/g, (anchor) => {
-    if (store.hasAnchorForDate(anchor, logicalDate)) return anchor
+    if (store.hasAnchorForDate(anchor, logicalDate, scope)) return anchor
     unverifiedAnchors.push(anchor)
     return '[unverified]'
   })
@@ -84,7 +103,7 @@ export function verifyJournalAnchors(markdown, logicalDate, store) {
   const getSeqMap = () => {
     if (seqToAnchors !== undefined) return seqToAnchors
     seqToAnchors = new Map()
-    const rows = store.getMessagesForDate?.(logicalDate) ?? []
+    const rows = store.getMessagesForDate?.(logicalDate, scope ?? 'default') ?? []
     for (const row of rows) {
       if (row?.seq === undefined || row?.seq === null || !row?.anchor) continue
       const key = String(row.seq)
@@ -171,9 +190,9 @@ function fitSingleRecentDay(date, todayDate, sections, maxTokens) {
 /**
  * Render days 2..N prior to today (excluding yesterdayDate), oldest dropped first on overflow.
  */
-export function renderRecentDays({ home, todayDate, yesterdayDate, recentDaysCount = 7, maxTokens = 2000 }) {
+export function renderRecentDays({ home, todayDate, yesterdayDate, recentDaysCount = 7, maxTokens = 2000, scope = 'default' }) {
   if (recentDaysCount <= 1 || maxTokens <= 0) return ''
-  const dates = listJournalDates(home)
+  const dates = listJournalDates(home, { scope })
     .filter((date) => {
       if (date >= todayDate || date === yesterdayDate) return false
       const diff = dateDiffDays(date, todayDate)
@@ -188,7 +207,7 @@ export function renderRecentDays({ home, todayDate, yesterdayDate, recentDaysCou
   let usedTokens = 0
 
   for (const date of newestFirst) {
-    const raw = readJournal(home, date)
+    const raw = readJournal(home, date, { scope })
     if (!raw) continue
     const { sections } = parseJournalSections(raw)
     const fullBlock = formatRecentDayBlock(date, todayDate, sections, RECENT_PRIORITY_SECTIONS)
@@ -211,8 +230,8 @@ export function renderRecentDays({ home, todayDate, yesterdayDate, recentDaysCou
     .join('\n\n')
 }
 
-export async function redactJournalForForget(home, { date, anchors = [], keyword, sessionId, todayDate }) {
-  const targetDates = date ? [date] : listJournalDates(home)
+export async function redactJournalForForget(home, { date, anchors = [], keyword, sessionId, todayDate, scope = 'default' }) {
+  const targetDates = date ? [date] : listJournalDates(home, { scope })
   const anchorSet = new Set(anchors.filter(Boolean))
   const lowerKeyword = typeof keyword === 'string' && keyword.trim() !== '' ? keyword.trim().toLowerCase() : undefined
   const forgetWholeDate = Boolean(date) && anchorSet.size === 0 && lowerKeyword === undefined && !sessionId
@@ -220,7 +239,7 @@ export async function redactJournalForForget(home, { date, anchors = [], keyword
   const marker = `- [已按用户要求遗忘 · ${todayDate}]`
 
   for (const d of targetDates) {
-    const raw = readJournal(home, d)
+    const raw = readJournal(home, d, { scope })
     if (!raw) continue
     const lines = raw.split(/\r?\n/)
     let changed = false
@@ -234,14 +253,14 @@ export async function redactJournalForForget(home, { date, anchors = [], keyword
       return marker
     })
     if (changed) {
-      await atomicWriteFile(journalPath(home, d), `${nextLines.join('\n').replace(/\n+$/, '')}\n`)
+      await atomicWriteFile(journalPath(home, d, { scope }), `${nextLines.join('\n').replace(/\n+$/, '')}\n`)
       updatedDates.push(d)
     }
   }
   return updatedDates
 }
 
-export function searchJournals(home, { query = '', dateFrom, dateTo, limit = 10 } = {}) {
+export function searchJournals(home, { query = '', dateFrom, dateTo, limit = 10, scope = 'default' } = {}) {
   const seen = new Set()
   const terms = []
   for (const raw of String(query ?? '').trim().toLowerCase().split(/\s+/)) {
@@ -251,7 +270,7 @@ export function searchJournals(home, { query = '', dateFrom, dateTo, limit = 10 
   }
   if (terms.length === 0) return []
   const termEntries = terms.map(term => ({ term, len: [...term].length }))
-  const dates = listJournalDates(home)
+  const dates = listJournalDates(home, { scope })
     .filter(date => (!dateFrom || date >= dateFrom) && (!dateTo || date <= dateTo))
     .reverse()
 
@@ -259,7 +278,7 @@ export function searchJournals(home, { query = '', dateFrom, dateTo, limit = 10 
   const orHits = []
 
   for (const date of dates) {
-    const raw = readJournal(home, date)
+    const raw = readJournal(home, date, { scope })
     if (!raw) continue
     let currentSection = ''
     for (const line of raw.split(/\r?\n/)) {
