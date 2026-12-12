@@ -159,9 +159,9 @@ function buildDigestPrompt({ logicalDate, transcriptText, notes }) {
 
 export function createDigestApi({ ctx, config, store, bufferApi, profileApi, journalApi, entityApi, lessonApi, historyApi, clock = { now: () => Date.now() }, warn = () => {} }) {
   async function generateDailyDigest(logicalDate, { scope = 'default', force = false, signal } = {}) {
-    const existing = journalApi.readJournal(config.home, logicalDate)
+    const existing = journalApi.readJournal(config.home, logicalDate, { scope })
     if (existing !== '' && !force) {
-      return { ok: true, skipped: true, reason: 'ALREADY_EXISTS', logicalDate, path: journalApi.journalPath(config.home, logicalDate) }
+      return { ok: true, skipped: true, reason: 'ALREADY_EXISTS', logicalDate, scope, path: journalApi.journalPath(config.home, logicalDate, { scope }) }
     }
 
     const messages = store.getMessagesForDate(logicalDate, scope).filter(
@@ -214,7 +214,7 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
       })
     }
 
-    const { markdown, unverifiedAnchors, repairedAnchors = [] } = journalApi.verifyJournalAnchors(rawDigest, logicalDate, store)
+    const { markdown, unverifiedAnchors, repairedAnchors = [] } = journalApi.verifyJournalAnchors(rawDigest, logicalDate, store, { scope })
     if (repairedAnchors.length > 0) {
       warn('dsh-memory: repaired %d shorthand anchor(s) in %s journal', repairedAnchors.length, logicalDate)
     }
@@ -222,7 +222,7 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
       warn('dsh-memory: stripped %d unverified anchor(s) in %s journal: %s', unverifiedAnchors.length, logicalDate, unverifiedAnchors.join(', '))
     }
 
-    await journalApi.writeJournalAtomic(config.home, logicalDate, markdown, { force })
+    await journalApi.writeJournalAtomic(config.home, logicalDate, markdown, { force, scope })
     const closedNotes = notes.length > 0
       ? await bufferApi.closeNotesForDate({ logicalDate, scope })
       : []
@@ -269,7 +269,7 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
     }
 
     let historyRefresh = null
-    if (historyApi && config.sections.historyOverview.enabled) {
+    if (scope === 'default' && historyApi && config.sections.historyOverview.enabled) {
       try {
         historyRefresh = await historyApi.rebuildMonthHistory(logicalDate.slice(0, 7), { signal })
       } catch (historyError) {
@@ -281,7 +281,8 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
       ok: true,
       skipped: false,
       logicalDate,
-      path: journalApi.journalPath(config.home, logicalDate),
+      scope,
+      path: journalApi.journalPath(config.home, logicalDate, { scope }),
       unverifiedAnchors,
       repairedAnchors,
       closedNotes,

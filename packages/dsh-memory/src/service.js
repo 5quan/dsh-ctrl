@@ -306,7 +306,7 @@ export function createPublicService({
     return commitmentsApi ? commitmentsApi.getLatestGoalDriftAudit(options) : null
   }
 
-  function resolveDocTarget(kindInput, keyInput, { writable = false } = {}) {
+  function resolveDocTarget(kindInput, keyInput, { writable = false, scope = 'default' } = {}) {
     const kind = String(kindInput ?? '').trim()
     const home = typeof config?.home === 'string' ? config.home.trim() : ''
     if (!home) {
@@ -346,18 +346,25 @@ export function createPublicService({
       if (!JOURNAL_DATE_RE.test(date)) {
         throw docError('INVALID_ARGUMENT', 'Journal key must be YYYY-MM-DD.')
       }
+      const baseJournalsDir = resolve(home, 'journals')
+      const filePath = journalApi?.journalPath
+        ? resolve(journalApi.journalPath(home, date, { scope }))
+        : resolveDocInside(baseJournalsDir, `${date}.md`)
+      if (!filePath.startsWith(`${baseJournalsDir}${sep}`)) {
+        throw docError('PATH_TRAVERSAL', 'Path escapes memory directory.')
+      }
       return {
         kind,
         key: date,
         editable: false,
-        filePath: resolveDocInside(join(home, 'journals'), `${date}.md`),
+        filePath,
       }
     }
     throw docError('INVALID_ARGUMENT', `Unsupported memory kind "${kind}".`)
   }
 
-  function readMemoryDoc({ kind, key } = {}) {
-    const target = resolveDocTarget(kind, key, { writable: false })
+  function readMemoryDoc({ kind, key, scope = 'default' } = {}) {
+    const target = resolveDocTarget(kind, key, { writable: false, scope })
     try {
       const content = readFileSync(target.filePath, 'utf8')
       return {
@@ -434,9 +441,9 @@ export function createPublicService({
       triggers: Array.isArray(les.triggers) ? [...les.triggers] : [],
       entryCount: Array.isArray(les.entries) ? les.entries.length : 0,
     }))
-    const dates = journalApi ? journalApi.listJournalDates(config.home).slice().reverse() : []
+    const dates = journalApi ? journalApi.listJournalDates(config.home, { scope }).slice().reverse() : []
     const latestDate = dates[0] ?? null
-    const latestContent = latestDate && journalApi ? journalApi.readJournal(config.home, latestDate) : ''
+    const latestContent = latestDate && journalApi ? journalApi.readJournal(config.home, latestDate, { scope }) : ''
     const briefing = briefingApi?.getMorningBriefing?.({ scope, excludeProducers })
     const pending = Array.isArray(briefing?.buffer?.pending) ? briefing.buffer.pending : []
     const approved = Array.isArray(briefing?.buffer?.approved) ? briefing.buffer.approved : []

@@ -41,9 +41,26 @@ export function createRolloverApi({
   let running = null
   let readyTimer = null
 
+  function configuredScopes() {
+    const raw = Array.isArray(config.ingest?.includeScopes) ? config.ingest.includeScopes : []
+    const cleaned = [...new Set(raw.map(s => String(s ?? '').trim()).filter(Boolean))]
+    return cleaned.length > 0 ? cleaned : ['default']
+  }
+
+  function resolveTargetScopes({ scope, scopes } = {}) {
+    if (typeof scope === 'string' && scope.trim() !== '') {
+      return [scope.trim()]
+    }
+    if (Array.isArray(scopes) && scopes.length > 0) {
+      const cleaned = [...new Set(scopes.map(s => String(s ?? '').trim()).filter(Boolean))]
+      if (cleaned.length > 0) return cleaned
+    }
+    return configuredScopes()
+  }
+
   function buildRolloverPayload(date, scope, digestResult) {
-    const journalPath = digestResult?.path ?? journalApi?.journalPath?.(config.home, date) ?? null
-    const rawJournal = journalApi?.readJournal?.(config.home, date) ?? ''
+    const journalPath = digestResult?.path ?? journalApi?.journalPath?.(config.home, date, { scope }) ?? null
+    const rawJournal = journalApi?.readJournal?.(config.home, date, { scope }) ?? ''
     const highlights = rawJournal
       ? extractJournalHighlights(rawJournal)
       : {
@@ -143,7 +160,7 @@ export function createRolloverApi({
     })
   }
 
-  async function processPendingDates({ isStartup = false, isReadyWake = false, respectBackoff = false, scope = 'default' } = {}) {
+  async function processSingleScope({ isStartup = false, isReadyWake = false, respectBackoff = false, scope = 'default' } = {}) {
     const today = currentLogicalDate()
     const nowMs = clock.now()
     const entries = listActionableEntries(today, scope, nowMs, {
@@ -243,6 +260,47 @@ export function createRolloverApi({
     return { rolledOver, failed, ...(dream ? { dream } : {}) }
   }
 
+  async function processPendingDates(options = {}) {
+    const targetScopes = resolveTargetScopes(options)
+    if (targetScopes.length === 1) {
+      return await processSingleScope({ ...options, scope: targetScopes[0] })
+    }
+
+    const byScope = {}
+    const rolledOver = []
+    const failed = []
+    let anyWaitingIdle = false
+    let firstDream = null
+    let firstMicroDream = null
+
+    for (const s of targetScopes) {
+      try {
+        const res = await processSingleScope({ ...options, scope: s })
+        byScope[s] = res
+        for (const r of res.rolledOver ?? []) rolledOver.push({ ...r, scope: s })
+        for (const f of res.failed ?? []) failed.push({ ...f, scope: s })
+        if (res.waitingIdle) anyWaitingIdle = true
+        if (!firstDream && res.dream) firstDream = res.dream
+        if (!firstMicroDream && res.microDream) firstMicroDream = res.microDream
+      } catch (error) {
+        const message = error?.message ?? String(error)
+        warn('dsh-memory: rollover failed unexpectedly for scope %s: %s', s, message)
+        const errRes = { rolledOver: [], failed: [{ error: message, scope: s }] }
+        byScope[s] = errRes
+        failed.push({ error: message, scope: s })
+      }
+    }
+
+    return {
+      rolledOver,
+      failed,
+      byScope,
+      ...(anyWaitingIdle && rolledOver.length === 0 && failed.length === 0 ? { waitingIdle: true } : {}),
+      ...(firstDream ? { dream: firstDream } : {}),
+      ...(firstMicroDream ? { microDream: firstMicroDream } : {}),
+    }
+  }
+
   function checkAndRollover(options = {}) {
     if (running) return running
     running = processPendingDates(options).finally(() => {
@@ -258,18 +316,25 @@ export function createRolloverApi({
     }
   }
 
-  function notifyModelReady({ scope = 'default' } = {}) {
+  function notifyModelReady(options = {}) {
     if (readyTimer !== null || running !== null) return false
+    const targetScopes = resolveTargetScopes(options)
     const today = currentLogicalDate()
     const nowMs = clock.now()
-    const hasPending = listActionableEntries(today, scope, nowMs, { respectBackoff: false }).length > 0
-    const needsDream = Boolean(dreamApi && config.dream?.enabled !== false && dreamApi.shouldRunDream?.({ scope, isIdle: true }))
-    if (!hasPending && !needsDream) return false
+    const shouldWake = targetScopes.some((s) => {
+      const hasPending = listActionableEntries(today, s, nowMs, { respectBackoff: false }).length > 0
+      const needsDream = Boolean(dreamApi && config.dream?.enabled !== false && dreamApi.shouldRunDream?.({ scope: s, isIdle: true }))
+      return hasPending || needsDream
+    })
+    if (!shouldWake) return false
 
     const delayMs = Math.max(0, readyCatchupDelayMs)
+    const wakeOpts = typeof options.scope === 'string' && options.scope.trim() !== ''
+      ? { isReadyWake: true, respectBackoff: false, scope: options.scope.trim() }
+      : { isReadyWake: true, respectBackoff: false, scopes: targetScopes }
     readyTimer = setTimeout(() => {
       readyTimer = null
-      void checkAndRollover({ isReadyWake: true, respectBackoff: false, scope })
+      void checkAndRollover(wakeOpts)
         .catch(err => warn('dsh-memory: readiness catch-up error: %s', err?.message ?? err))
     }, delayMs)
     readyTimer.unref?.()

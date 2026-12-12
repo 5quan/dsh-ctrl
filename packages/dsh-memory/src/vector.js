@@ -224,6 +224,23 @@ function sha256Hex(text) {
   return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex').slice(0, 32)
 }
 
+const ALL_KINDS = ['entity', 'journal', 'lesson', 'profile']
+const GLOBAL_KINDS = new Set(['entity', 'lesson', 'profile'])
+
+function normalizeScope(scope) {
+  return typeof scope === 'string' && scope.trim() !== '' ? scope.trim() : 'default'
+}
+
+function normalizeKinds(kinds) {
+  if (!Array.isArray(kinds) || kinds.length === 0) return ALL_KINDS
+  const filtered = [...new Set(kinds.map(k => String(k ?? '').trim()).filter(k => ALL_KINDS.includes(k)))].sort()
+  return filtered.length > 0 ? filtered : ALL_KINDS
+}
+
+function journalDocKey(scope, date) {
+  return scope === 'default' ? `journal:${date}` : `journal:${scope}:${date}`
+}
+
 function safeStatSig(targetPath) {
   try {
     const st = statSync(targetPath)
@@ -247,11 +264,13 @@ export function createVectorApi({
   let cachedLocalEmbedder = null
   let cachedLocalDims = 0
   let dirtyGeneration = 1
-  const lastSyncedByScope = new Map()
+  const lastSyncedByKey = new Map()
   const decodedByScope = new Map()
 
   function markDirty() {
     dirtyGeneration += 1
+    lastSyncedByKey.clear()
+    decodedByScope.clear()
   }
 
   function activeEmbedder() {
@@ -264,41 +283,55 @@ export function createVectorApi({
     return cachedLocalEmbedder
   }
 
-  function computeCorpusSignature(scope, dims) {
+  function computeCorpusSignature(scope, dims, kinds) {
+    const normScope = normalizeScope(scope)
+    const normKinds = normalizeKinds(kinds)
+    const kindSet = new Set(normKinds)
     const home = config?.home ?? ''
-    return [
-      scope,
-      dims,
-      dirtyGeneration,
-      entityApi?.getEntityCacheGeneration?.(home) ?? 0,
-      lessonApi?.getLessonCacheGeneration?.(home) ?? 0,
-      home ? safeStatSig(join(home, 'journals')) : 'none',
-      home ? safeStatSig(join(home, 'entities')) : 'none',
-      home ? safeStatSig(join(home, 'lessons')) : 'none',
-      home ? safeStatSig(join(home, 'PROFILE.md')) : 'none',
-    ].join('|')
+    const parts = [normScope, dims, normKinds.join(','), dirtyGeneration]
+    if (kindSet.has('journal')) {
+      const fallbackDir = normScope === 'default' ? join(home, 'journals') : join(home, 'journals', 'scopes', normScope)
+      const jDir = home && journalApi?.journalsDir
+        ? journalApi.journalsDir(home, { scope: normScope })
+        : fallbackDir
+      parts.push(home ? safeStatSig(jDir) : 'none')
+    }
+    if (kindSet.has('entity')) {
+      parts.push(entityApi?.getEntityCacheGeneration?.(home) ?? 0)
+      parts.push(home ? safeStatSig(join(home, 'entities')) : 'none')
+    }
+    if (kindSet.has('lesson')) {
+      parts.push(lessonApi?.getLessonCacheGeneration?.(home) ?? 0)
+      parts.push(home ? safeStatSig(join(home, 'lessons')) : 'none')
+    }
+    if (kindSet.has('profile')) {
+      parts.push(home ? safeStatSig(join(home, 'PROFILE.md')) : 'none')
+    }
+    return parts.join('|')
   }
 
-  function collectCorpusDocuments(scope = 'default') {
+  function collectCorpusDocuments(scope = 'default', { kinds } = {}) {
+    const normScope = normalizeScope(scope)
+    const kindSet = new Set(normalizeKinds(kinds))
     const docs = []
 
-    if (journalApi) {
-      for (const date of journalApi.listJournalDates(config.home)) {
-        const raw = journalApi.readJournal(config.home, date).trim()
+    if (kindSet.has('journal') && journalApi) {
+      for (const date of journalApi.listJournalDates(config.home, { scope: normScope })) {
+        const raw = journalApi.readJournal(config.home, date, { scope: normScope }).trim()
         if (!raw) continue
         docs.push({
-          docKey: `journal:${date}`,
+          docKey: journalDocKey(normScope, date),
           kind: 'journal',
-          scope,
+          scope: normScope,
           logicalDate: date,
-          title: `${date} 日报`,
+          title: normScope === 'default' ? `${date} 日报` : `${date} 日报 (${normScope})`,
           snippet: raw.slice(0, 600),
           fullText: raw,
         })
       }
     }
 
-    if (entityApi) {
+    if (kindSet.has('entity') && entityApi) {
       for (const ent of entityApi.listEntities(config.home)) {
         const body = [
           ent.name,
@@ -310,7 +343,7 @@ export function createVectorApi({
         docs.push({
           docKey: `entity:${ent.slug}`,
           kind: 'entity',
-          scope,
+          scope: 'default',
           logicalDate: null,
           title: ent.name,
           snippet: ent.facts[0]?.content ? `${ent.name}: ${ent.facts[0].content}` : `${ent.name} (${ent.type})`,
@@ -320,7 +353,7 @@ export function createVectorApi({
       }
     }
 
-    if (lessonApi) {
+    if (kindSet.has('lesson') && lessonApi) {
       for (const lesson of lessonApi.listLessons(config.home)) {
         const body = [
           lesson.name,
@@ -332,7 +365,7 @@ export function createVectorApi({
         docs.push({
           docKey: `lesson:${lesson.slug}`,
           kind: 'lesson',
-          scope,
+          scope: 'default',
           logicalDate: null,
           title: lesson.name,
           snippet: lesson.entries[0]?.content ? `${lesson.name}: ${lesson.entries[0].content}` : lesson.name,
@@ -342,33 +375,39 @@ export function createVectorApi({
       }
     }
 
-    const profApi = profileApi ?? { readProfile, parseProfileEntries }
-    const profRaw = profApi.readProfile(config.home).trim()
-    if (profRaw) {
-      const entries = profApi.parseProfileEntries(profRaw)
-      for (const entry of entries) {
-        if (!entry.content) continue
-        docs.push({
-          docKey: `profile:${entry.id || sha256Hex(entry.content)}`,
-          kind: 'profile',
-          scope,
-          logicalDate: entry.added || null,
-          title: entry.section || 'PROFILE.md',
-          snippet: entry.content,
-          fullText: `${entry.section || ''} ${entry.content}`,
-        })
+    if (kindSet.has('profile')) {
+      const profApi = profileApi ?? { readProfile, parseProfileEntries }
+      const profRaw = profApi.readProfile(config.home).trim()
+      if (profRaw) {
+        const entries = profApi.parseProfileEntries(profRaw)
+        for (const entry of entries) {
+          if (!entry.content) continue
+          docs.push({
+            docKey: `profile:${entry.id || sha256Hex(entry.content)}`,
+            kind: 'profile',
+            scope: 'default',
+            logicalDate: entry.added || null,
+            title: entry.section || 'PROFILE.md',
+            snippet: entry.content,
+            fullText: `${entry.section || ''} ${entry.content}`,
+          })
+        }
       }
     }
 
     return docs
   }
 
-  function syncIndex({ scope = 'default', force = false } = {}) {
+  function syncIndex({ scope = 'default', kinds, force = false } = {}) {
+    const normScope = normalizeScope(scope)
+    const normKinds = normalizeKinds(kinds)
+    const isAllKinds = normKinds.length === ALL_KINDS.length
+    const cacheKey = `${normScope}::${normKinds.join(',')}`
     const emb = activeEmbedder()
     const dims = emb.dimensions ?? DEFAULT_DIMENSIONS
-    const corpusSig = computeCorpusSignature(scope, dims)
+    const corpusSig = computeCorpusSignature(normScope, dims, normKinds)
     const currentVersion = store.getEmbeddingVersion?.() ?? -1
-    const lastSynced = lastSyncedByScope.get(scope)
+    const lastSynced = lastSyncedByKey.get(cacheKey)
     if (
       !force
       && lastSynced
@@ -378,43 +417,84 @@ export function createVectorApi({
       return { total: lastSynced.total, updated: 0, removed: 0, skipped: true }
     }
 
-    const docs = collectCorpusDocuments(scope)
-    const existingRows = store.listEmbeddingHashes
-      ? store.listEmbeddingHashes({ scope })
-      : store.listEmbeddings({ scope })
-    const existingByKey = new Map(existingRows.map(r => [r.docKey, r]))
-    const currentKeys = new Set()
-
-    const upserts = []
-    const deletes = []
-    const now = clock.now()
-
-    for (const doc of docs) {
-      currentKeys.add(doc.docKey)
-      const textHash = sha256Hex(`${dims}::${doc.fullText}`)
-      const prev = existingByKey.get(doc.docKey)
-      if (prev && prev.textHash === textHash && prev.dims === dims) {
-        continue
-      }
-      const vec = emb.embed(doc.fullText)
-      const arr = vec instanceof Float32Array ? vec : new Float32Array(vec)
-      upserts.push({
-        docKey: doc.docKey,
-        kind: doc.kind,
-        scope: doc.scope,
-        logicalDate: doc.logicalDate,
-        title: doc.title,
-        snippet: doc.snippet,
-        textHash,
-        dims: arr.length,
-        vectorBlob: encodeFloat32(arr),
-        updatedAt: now,
+    const docs = collectCorpusDocuments(normScope, { kinds: normKinds })
+    const buckets = []
+    if (normScope === 'default') {
+      buckets.push({
+        targetScope: 'default',
+        queryKinds: isAllKinds ? undefined : normKinds,
+        pruneAllUnknownKinds: isAllKinds,
+        kindSet: new Set(normKinds),
+        docs,
       })
+    } else {
+      if (normKinds.includes('journal')) {
+        buckets.push({
+          targetScope: normScope,
+          queryKinds: ['journal'],
+          pruneAllUnknownKinds: isAllKinds,
+          kindSet: new Set(['journal']),
+          docs: docs.filter(d => d.kind === 'journal'),
+        })
+      }
+      const globalKinds = normKinds.filter(k => GLOBAL_KINDS.has(k))
+      if (globalKinds.length > 0) {
+        buckets.push({
+          targetScope: 'default',
+          queryKinds: globalKinds,
+          pruneAllUnknownKinds: false,
+          kindSet: new Set(globalKinds),
+          docs: docs.filter(d => GLOBAL_KINDS.has(d.kind)),
+        })
+      }
     }
 
-    for (const row of existingRows) {
-      if (!currentKeys.has(row.docKey)) {
-        deletes.push(row.docKey)
+    const now = clock.now()
+    const upserts = []
+    const deletes = []
+
+    for (const bucket of buckets) {
+      const listArgs = {
+        scope: bucket.targetScope,
+        ...(bucket.queryKinds ? { kinds: bucket.queryKinds } : {}),
+      }
+      const rawExisting = store.listEmbeddingHashes
+        ? store.listEmbeddingHashes(listArgs)
+        : store.listEmbeddings(listArgs)
+      const existingRows = bucket.pruneAllUnknownKinds
+        ? rawExisting
+        : rawExisting.filter(row => bucket.kindSet.has(row.kind || String(row.docKey ?? '').split(':')[0]))
+
+      const existingByKey = new Map(existingRows.map(r => [r.docKey, r]))
+      const currentKeys = new Set()
+
+      for (const doc of bucket.docs) {
+        currentKeys.add(doc.docKey)
+        const textHash = sha256Hex(`${dims}::${doc.fullText}`)
+        const prev = existingByKey.get(doc.docKey)
+        if (prev && prev.textHash === textHash && prev.dims === dims) {
+          continue
+        }
+        const vec = emb.embed(doc.fullText)
+        const arr = vec instanceof Float32Array ? vec : new Float32Array(vec)
+        upserts.push({
+          docKey: doc.docKey,
+          kind: doc.kind,
+          scope: doc.scope,
+          logicalDate: doc.logicalDate,
+          title: doc.title,
+          snippet: doc.snippet,
+          textHash,
+          dims: arr.length,
+          vectorBlob: encodeFloat32(arr),
+          updatedAt: now,
+        })
+      }
+
+      for (const row of existingRows) {
+        if (!currentKeys.has(row.docKey)) {
+          deletes.push(row.docKey)
+        }
       }
     }
 
@@ -431,13 +511,72 @@ export function createVectorApi({
     }
 
     const finalVersion = store.getEmbeddingVersion?.() ?? -1
-    lastSyncedByScope.set(scope, {
-      sig: computeCorpusSignature(scope, dims),
+    lastSyncedByKey.set(cacheKey, {
+      sig: computeCorpusSignature(normScope, dims, normKinds),
       embeddingVersion: finalVersion,
       total: docs.length,
     })
 
     return { total: docs.length, updated: upserts.length, removed: deletes.length }
+  }
+
+  function reconcileAfterForget({
+    scope = 'default',
+    anchors = [],
+    date,
+    affectedDates = [],
+    keyword,
+    redactedEntities = [],
+    redactedLessons = [],
+    profileChanged = false,
+  } = {}) {
+    const normScope = normalizeScope(scope)
+    markDirty()
+
+    const totalRows = typeof store.countEmbeddings === 'function'
+      ? store.countEmbeddings()
+      : store.listEmbeddings().length
+    if (totalRows === 0) {
+      return { synced: false, updated: 0, removed: 0 }
+    }
+
+    try {
+      const res = syncIndex({ scope: normScope, force: true })
+      return {
+        synced: true,
+        total: res.total,
+        updated: res.updated,
+        removed: res.removed,
+      }
+    } catch {
+      const docKeyTargets = new Set()
+      for (const d of affectedDates) {
+        if (d) docKeyTargets.add(journalDocKey(normScope, d))
+      }
+      if (date) docKeyTargets.add(journalDocKey(normScope, date))
+      for (const slug of redactedEntities) {
+        if (slug) docKeyTargets.add(`entity:${slug}`)
+      }
+      for (const slug of redactedLessons) {
+        if (slug) docKeyTargets.add(`lesson:${slug}`)
+      }
+
+      const cleanAnchors = anchors.filter(Boolean)
+      const lowerKeyword = typeof keyword === 'string' && keyword.trim() !== '' ? keyword.trim().toLowerCase() : undefined
+      let removed = 0
+      for (const row of store.listEmbeddings()) {
+        const hitDocKey = docKeyTargets.has(row.docKey)
+        const hitProfile = profileChanged && row.kind === 'profile'
+        const hay = `${row.docKey || ''}\n${row.title || ''}\n${row.snippet || ''}`
+        const hitAnchor = cleanAnchors.some(a => hay.includes(a))
+        const hitKeyword = lowerKeyword !== undefined && hay.toLowerCase().includes(lowerKeyword)
+        if (hitDocKey || hitProfile || hitAnchor || hitKeyword) {
+          if (store.deleteEmbedding(row.docKey)) removed += 1
+        }
+      }
+      markDirty()
+      return { synced: false, updated: 0, removed }
+    }
   }
 
   function reindexAll({ scope = 'default' } = {}) {
@@ -481,8 +620,9 @@ export function createVectorApi({
     const clean = String(query ?? '').trim()
     if (!clean) return []
 
+    const normScope = normalizeScope(scope)
     if (autoSync) {
-      syncIndex({ scope })
+      syncIndex({ scope: normScope, kinds })
     }
 
     const emb = activeEmbedder()
@@ -492,7 +632,20 @@ export function createVectorApi({
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 10, 1), 50)
 
     const kindSet = Array.isArray(kinds) && kinds.length > 0 ? new Set(kinds) : null
-    const entries = getDecodedEntriesForScope(scope)
+    let entries
+    if (normScope === 'default') {
+      entries = getDecodedEntriesForScope('default')
+    } else {
+      const needJournals = !kindSet || kindSet.has('journal')
+      const needGlobals = !kindSet || [...kindSet].some(k => GLOBAL_KINDS.has(k))
+      const journalEntries = needJournals
+        ? getDecodedEntriesForScope(normScope).filter(r => r.kind === 'journal')
+        : []
+      const globalEntries = needGlobals
+        ? getDecodedEntriesForScope('default').filter(r => GLOBAL_KINDS.has(r.kind))
+        : []
+      entries = [...journalEntries, ...globalEntries]
+    }
     const hits = []
     for (const row of entries) {
       if (kindSet && !kindSet.has(row.kind)) continue
@@ -523,6 +676,7 @@ export function createVectorApi({
     markDirty,
     syncIndex,
     reindexAll,
+    reconcileAfterForget,
     search,
   }
 }
