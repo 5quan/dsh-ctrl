@@ -3,12 +3,13 @@
 //   with clickable options (draft_reply, create_ticket, dismiss).
 // - Preserves tickets.sqlite lazy-creation invariant on read paths.
 import { randomUUID } from 'node:crypto'
+import { hashSkillRaw, pickUniqueSkillSlug } from './skill-distiller.js'
 import { TERMINAL_TICKET_STATUSES } from './tickets.js'
 
 const META_KEY = 'decision-cards:list'
 const MAX_CARDS = 80
 const MAX_SUMMARY = 600
-const VALID_ACTIONS = new Set(['draft_reply', 'create_ticket', 'save_skill', 'dismiss'])
+const VALID_ACTIONS = new Set(['draft_reply', 'create_ticket', 'save_skill', 'save_skill_new', 'dismiss'])
 
 function stripJsonFence(rawText) {
   return String(rawText ?? '').replace(/```(?:json)?[\s\S]*?```/gi, '').trim()
@@ -247,11 +248,38 @@ export function install(rt) {
     const now = Date.now()
     const store = rt.openTicketStore()
 
-    if (chosen.action === 'save_skill') {
+    if (chosen.action === 'save_skill' || chosen.action === 'save_skill_new') {
       if (!initial.skillPayload || typeof rt.ctrlSkills?.saveUserSkill !== 'function') {
         throw Object.assign(new Error('Skill distillation payload or ctrlSkills service unavailable.'), { code: 'bot/invalid' })
       }
-      const saved = rt.ctrlSkills.saveUserSkill({ ...initial.skillPayload, overwrite: true })
+      let saved
+      let resolvedMode = initial.skillPayload.mode ?? 'create'
+      if (chosen.action === 'save_skill_new') {
+        const fallback = initial.skillPayload.createFallback ?? initial.skillPayload
+        const existingNames = (rt.ctrlSkills.listSkills?.() ?? []).map(item => item.name)
+        const uniqueSlug = pickUniqueSkillSlug(fallback.name, existingNames)
+        resolvedMode = 'create'
+        saved = rt.ctrlSkills.saveUserSkill({ ...fallback, name: uniqueSlug, overwrite: false })
+      } else if (initial.skillPayload.mode === 'update') {
+        const existing = rt.ctrlSkills.getSkill?.(initial.skillPayload.name)
+        if (!existing || existing.source !== 'user') {
+          throw Object.assign(new Error(`User skill "${initial.skillPayload.name}" no longer exists for update.`), { code: 'bot/conflict' })
+        }
+        if (initial.skillPayload.baseHash && hashSkillRaw(existing.raw ?? '') !== initial.skillPayload.baseHash) {
+          throw Object.assign(new Error(`Skill "${initial.skillPayload.name}" changed since this distillation card was proposed.`), { code: 'bot/conflict' })
+        }
+        saved = rt.ctrlSkills.saveUserSkill({
+          name: initial.skillPayload.name,
+          description: initial.skillPayload.description,
+          triggers: initial.skillPayload.triggers,
+          directions: initial.skillPayload.directions,
+          tags: initial.skillPayload.tags,
+          content: initial.skillPayload.content,
+          overwrite: true,
+        })
+      } else {
+        saved = rt.ctrlSkills.saveUserSkill({ ...initial.skillPayload, overwrite: true })
+      }
       if (!saved?.ok) {
         throw Object.assign(new Error(`Could not save skill: ${saved?.reason ?? 'unknown error'}`), { code: 'bot/invalid' })
       }
@@ -269,13 +297,14 @@ export function install(rt) {
         card.status = 'resolved'
         card.resolution = {
           optionId: chosen.id,
-          action: 'save_skill',
+          action: chosen.action,
+          mode: resolvedMode,
           skillName: saved.slug,
           skillPath: saved.path,
           at: now,
         }
         card.updatedAt = now
-        result = { ok: true, action: 'save_skill', skill: saved, card: { ...card } }
+        result = { ok: true, action: chosen.action, mode: resolvedMode, skill: saved, card: { ...card } }
         return trimCards(cards)
       }, now)
       return result
@@ -348,7 +377,17 @@ export function install(rt) {
       return trimCards(cards)
     }, now)
 
-    if (result?.alreadyResolved || chosen.action === 'dismiss') {
+    if (result?.alreadyResolved) {
+      return result
+    }
+    if (chosen.action === 'dismiss') {
+      if (result?.card?.eventSource === 'skill-distiller') {
+        try {
+          rt.skillDistiller?.recordDeclined?.(result.card, now)
+        } catch (error) {
+          rt.warn?.('ds-bot: recording declined skill failed: %s', error?.message ?? error)
+        }
+      }
       return result
     }
 

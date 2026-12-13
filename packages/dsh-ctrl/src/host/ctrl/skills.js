@@ -194,6 +194,7 @@ export function createSkillsApi(rt, { bundledDir = BUNDLED_SKILLS_DIR, userDir }
       directions: parsed.directions,
       tags: parsed.tags,
       content: parsed.content,
+      raw: parsed.raw,
     }
   }
 
