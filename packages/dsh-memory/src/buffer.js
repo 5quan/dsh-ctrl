@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { generateBatchId } from './batch-undo.js'
 import { checkDuplicateContent, computeContentHash, detectPromptInjection, detectSecret, MemoryGuardError } from './guard.js'
 import * as defaultProfileApi from './profile.js'
 import { mergeUniqueTerms } from './util.js'
@@ -483,6 +484,7 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
       const committed = []
       const warnings = []
       const deferred = []
+      const operations = []
       const at = new Date(clock.now()).toISOString()
       const autoSources = new Set(config.buffer.autoCommitSources)
 
@@ -540,6 +542,9 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
           deferred.push(item.id)
           continue
         }
+        if (result.batchOp) {
+          operations.push(result.batchOp)
+        }
 
         const commitPayload = {
           event: 'status',
@@ -562,7 +567,7 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
         committed.push(item.id)
       }
 
-      return { committed, deferred, warnings }
+      return { committed, deferred, warnings, operations }
     })
   }
 
@@ -599,7 +604,18 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
             nowIso: new Date(clock.now()).toISOString(),
           },
         )
-        return result.ok ? { ...result, commitReason: `committed to PROFILE.md (${result.id})` } : result
+        if (!result.ok) return result
+        const prevRaw = result.replaced || result.retired
+        const batchOp = {
+          type: 'profile',
+          op: item.op,
+          entryId: result.id,
+          section: item.section,
+          contentHash: computeContentHash(item.content),
+          anchor: item.anchor ?? null,
+          ...(prevRaw ? { previousEntry: profileApi.serializeRetiredEntry(prevRaw) } : {}),
+        }
+        return { ...result, batchOp, commitReason: `committed to PROFILE.md (${result.id})` }
       },
     })
   }
@@ -619,6 +635,8 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
       },
       applyItem: async (item, effectiveSource) => {
         const entityName = item.target.slice('entity:'.length).trim()
+        const existingBefore = entityApi.readEntity(config.home, entityName)
+        const targetFact = item.supersedes_id ? existingBefore?.facts.find(f => f.id === item.supersedes_id) : undefined
         const result = await entityApi.upsertEntity(config.home, {
           name: entityName,
           ...(Array.isArray(item.aliases) && item.aliases.length > 0 ? { aliases: item.aliases } : {}),
@@ -631,9 +649,19 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
           pinned: item.pinned,
           allowPinned: item.status === 'approved',
         })
-        return result.ok
-          ? { ...result, commitReason: `committed to entities/${result.slug}.md (${result.factId ?? 'card'})` }
-          : result
+        if (!result.ok) return result
+        const batchOp = {
+          type: 'entity',
+          op: item.op,
+          slug: result.slug,
+          name: entityName,
+          factId: result.factId,
+          contentHash: computeContentHash(item.content),
+          createdCard: !existingBefore,
+          anchor: item.anchor ?? null,
+          ...(targetFact ? { previousFact: { ...targetFact } } : {}),
+        }
+        return { ...result, batchOp, commitReason: `committed to entities/${result.slug}.md (${result.factId ?? 'card'})` }
       },
     })
   }
@@ -653,6 +681,8 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
       },
       applyItem: async (item, effectiveSource) => {
         const lessonName = item.target.slice('lesson:'.length).trim()
+        const existingBefore = lessonApi.readLesson(config.home, lessonName)
+        const targetEntry = item.supersedes_id ? existingBefore?.entries.find(e => e.id === item.supersedes_id) : undefined
         const result = await lessonApi.upsertLesson(config.home, {
           name: lessonName,
           tags: item.tags,
@@ -667,9 +697,21 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
           pinned: item.pinned,
           allowPinned: item.status === 'approved',
         })
-        return result.ok
-          ? { ...result, commitReason: `committed to lessons/${result.slug}.md (${result.entryId ?? 'card'})` }
-          : result
+        if (!result.ok) return result
+        const batchOp = !result.duplicate
+          ? {
+            type: 'lesson',
+            op: item.op,
+            slug: result.slug,
+            name: lessonName,
+            entryId: result.entryId,
+            contentHash: computeContentHash(item.content),
+            createdCard: !existingBefore,
+            anchor: item.anchor ?? null,
+            ...(targetEntry ? { previousEntry: { ...targetEntry } } : {}),
+          }
+          : null
+        return { ...result, ...(batchOp ? { batchOp } : {}), commitReason: `committed to lessons/${result.slug}.md (${result.entryId ?? 'card'})` }
       },
     })
   }
@@ -723,11 +765,12 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
     })
   }
 
-  async function settleDates({ dates = [], scope = 'default', store, profileApi, entityApi, lessonApi, config }) {
+  async function settleDates({ dates = [], scope = 'default', store, profileApi, entityApi, lessonApi, config, batchUndoApi }) {
     const uniqueDates = [...new Set(dates.filter(Boolean))].sort()
     const profile = { committed: [], deferred: [], warnings: [] }
     const entity = { committed: [], deferred: [], warnings: [] }
     const lesson = { committed: [], deferred: [], warnings: [] }
+    const allOperations = []
 
     for (const logicalDate of uniqueDates) {
       if (profileApi) {
@@ -735,18 +778,49 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
         profile.committed.push(...pRes.committed)
         profile.deferred.push(...pRes.deferred)
         profile.warnings.push(...pRes.warnings)
+        allOperations.push(...(pRes.operations ?? []))
       }
       if (entityApi) {
         const eRes = await settleEntitiesForDate({ logicalDate, scope, store, entityApi, config })
         entity.committed.push(...eRes.committed)
         entity.deferred.push(...eRes.deferred)
         entity.warnings.push(...eRes.warnings)
+        allOperations.push(...(eRes.operations ?? []))
       }
       if (lessonApi) {
         const lRes = await settleLessonsForDate({ logicalDate, scope, store, lessonApi, config })
         lesson.committed.push(...lRes.committed)
         lesson.deferred.push(...lRes.deferred)
         lesson.warnings.push(...lRes.warnings)
+        allOperations.push(...(lRes.operations ?? []))
+      }
+    }
+
+    let batchId = null
+    const targetStore = store ?? indexStore
+    if (allOperations.length > 0 && (batchUndoApi?.recordBatch || targetStore?.insertBatchAudit)) {
+      const refDate = uniqueDates.at(-1) || ''
+      batchId = generateBatchId('settle', refDate)
+      const summary = `缓冲区确认结算 ${uniqueDates.join(', ')}（${allOperations.length} 项）`
+      if (batchUndoApi?.recordBatch) {
+        batchUndoApi.recordBatch({
+          batchId,
+          kind: 'settle',
+          scope,
+          logicalDate: refDate,
+          summary,
+          operations: allOperations,
+        })
+      } else {
+        targetStore.insertBatchAudit({
+          batchId,
+          kind: 'settle',
+          scope,
+          logicalDate: refDate,
+          summary,
+          operations: allOperations,
+          createdAt: clock.now(),
+        })
       }
     }
 
@@ -756,6 +830,7 @@ export function createBufferApi({ home, config, store: indexStore = null, profil
       entity,
       lesson,
       committedCount: profile.committed.length + entity.committed.length + lesson.committed.length,
+      ...(batchId ? { batchId } : {}),
     }
   }
 

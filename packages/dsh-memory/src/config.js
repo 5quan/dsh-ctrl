@@ -6,6 +6,7 @@ export const VALID_MEMORY_MODES = new Set(['full', 'read-only', 'off'])
 export const VALID_SCENE_MODES = new Set(['work', 'chat'])
 export const VALID_TOOL_PROFILES = new Set(['compact', 'full'])
 export const VALID_SUBAGENT_POLICIES = new Set(['user-only', 'ignore', 'all'])
+export const VALID_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'none', 'inherit'])
 
 const VOLATILE_WRITE_SYM = Symbol.for('cosmokit.volatile.write')
 
@@ -33,6 +34,9 @@ export const Config = z.object({
   }).description('原文采集范围与子会话过滤'),
   digest: z.object({
     maxChunkTokens: z.number().step(1).min(1).default(24_000).description('日报抽取单块 Token 上限（超出自动日内分块）'),
+    reasoningEffort: z.union(['low', 'medium', 'high', 'none', 'inherit']).default('low').volatile().description('日结后台推理深度档位（默认 low 降本提速；inherit 继承主会话模型）'),
+    maxOutputTokens: z.number().step(256).min(256).max(65_536).default(8192).volatile().description('日结单次输出 Token 上限（含推理链与正文）'),
+    reasoningBudgetTokens: z.number().step(256).min(0).max(32_768).default(0).volatile().description('日结可选推理思维链 Token 预算上限（0 表示不额外传参）'),
     llm: z.object({
       provider: z.string().default('').volatile().description('日结（Digest）专用模型提供方（留空回退通用 llm 或默认模型）'),
       model: z.string().default('').volatile().description('日结（Digest）专用模型 ID（留空回退通用 llm 或默认模型）'),
@@ -86,11 +90,15 @@ export const Config = z.object({
     trackCommitments: z.boolean().default(true).volatile().description('做梦与微梦时是否自动提取并闭环未完成承诺（承诺雷达）'),
     goalDriftAuditDays: z.number().step(1).min(0).max(30).default(7).volatile().description('周期性目标偏航审计间隔天数（0 表示关闭；默认 7 天对比一次近期精力与核心目标）'),
     autoCommitCards: z.boolean().default(true).volatile().description('Dream 新增（op="add"）且携带真实验证锚点的实体卡/教训卡是否直接自动落盘（修改/删除存量与核心画像仍需审批）'),
+    reasoningEffort: z.union(['low', 'medium', 'high', 'none', 'inherit']).default('low').volatile().description('Dream 后台推理深度档位（默认 low 降本提速；inherit 继承主会话模型）'),
+    maxOutputTokens: z.number().step(256).min(256).max(65_536).default(4096).volatile().description('Dream 单次输出 Token 上限'),
+    reasoningBudgetTokens: z.number().step(256).min(0).max(32_768).default(0).volatile().description('Dream 可选推理思维链 Token 预算上限（0 表示不额外传参）'),
     micro: z.object({
       enabled: z.boolean().default(false).volatile().description('是否启用盘中小时级微梦（按当日消息水位增量整理并捕捉隐性语义纠偏，默认关闭按需开启）'),
       intervalHours: z.number().step(0.5).min(0.5).max(24).default(1).volatile().description('盘中微梦触发间隔小时数（默认 1=每小时）'),
       minNewMessages: z.number().step(1).min(1).max(100).default(4).volatile().description('触发一次盘中微梦所需的当日新增消息数阈值（且至少包含 1 条用户/卡片消息）'),
       maxMessagesPerRun: z.number().step(1).min(5).max(100).default(40).volatile().description('单次盘中微梦最多纳入的当日增量消息条数'),
+      maxOutputTokens: z.number().step(256).min(256).max(32_768).default(2048).volatile().description('盘中微梦单次输出 Token 上限'),
     }).description('盘中小时级微梦（Micro-Dream）'),
     llm: z.object({
       provider: z.string().default('').volatile().description('做梦（Dream）专用模型提供方（留空回退通用 llm 或默认模型）'),
@@ -330,6 +338,15 @@ export function normalizeConfig(raw = {}) {
   defineLiveField(config.correction, 'semanticObserver', rawCorrection.semanticObserver, v => boolOr(v, true))
   defineLiveField(config.correction, 'defaultSection', rawCorrection.defaultSection, v => stringOr(v, '长期规矩与边界'))
 
+  defineLiveField(config.digest, 'reasoningEffort', digestObj.reasoningEffort, v => (VALID_REASONING_EFFORTS.has(v) ? v : 'low'))
+  defineLiveField(config.digest, 'maxOutputTokens', digestObj.maxOutputTokens, v => {
+    const n = positiveInt(v, 8192)
+    return Math.min(Math.max(n, 256), 65_536)
+  })
+  defineLiveField(config.digest, 'reasoningBudgetTokens', digestObj.reasoningBudgetTokens, v => {
+    const n = nonNegativeInt(v, 0)
+    return Math.min(n, 32_768)
+  })
   defineLiveField(config.digest.llm, 'provider', rawDigestLlm.provider, optionalNonEmptyString)
   defineLiveField(config.digest.llm, 'model', rawDigestLlm.model, optionalNonEmptyString)
 
@@ -358,6 +375,15 @@ export function normalizeConfig(raw = {}) {
   defineLiveField(config.dream, 'trackCommitments', rawDream.trackCommitments, v => boolOr(v, true))
   defineLiveField(config.dream, 'goalDriftAuditDays', rawDream.goalDriftAuditDays, v => Math.min(nonNegativeInt(v, 7), 30))
   defineLiveField(config.dream, 'autoCommitCards', rawDream.autoCommitCards, v => boolOr(v, true))
+  defineLiveField(config.dream, 'reasoningEffort', rawDream.reasoningEffort, v => (VALID_REASONING_EFFORTS.has(v) ? v : 'low'))
+  defineLiveField(config.dream, 'maxOutputTokens', rawDream.maxOutputTokens, v => {
+    const n = positiveInt(v, 4096)
+    return Math.min(Math.max(n, 256), 65_536)
+  })
+  defineLiveField(config.dream, 'reasoningBudgetTokens', rawDream.reasoningBudgetTokens, v => {
+    const n = nonNegativeInt(v, 0)
+    return Math.min(n, 32_768)
+  })
   config.dream.micro = {}
   defineLiveField(config.dream.micro, 'enabled', rawDreamMicro.enabled, v => boolOr(v, false))
   defineLiveField(config.dream.micro, 'intervalHours', rawDreamMicro.intervalHours, v => {
@@ -371,6 +397,10 @@ export function normalizeConfig(raw = {}) {
   defineLiveField(config.dream.micro, 'maxMessagesPerRun', rawDreamMicro.maxMessagesPerRun, v => {
     const n = positiveInt(v, 40)
     return Math.min(Math.max(n, 5), 100)
+  })
+  defineLiveField(config.dream.micro, 'maxOutputTokens', rawDreamMicro.maxOutputTokens, v => {
+    const n = positiveInt(v, 2048)
+    return Math.min(Math.max(n, 256), 32_768)
   })
   config.dream.llm = {}
   defineLiveField(config.dream.llm, 'provider', rawDreamLlm.provider, optionalNonEmptyString)
@@ -397,6 +427,9 @@ export function snapshotLiveConfig(config) {
     },
     digest: {
       maxChunkTokens: config.digest.maxChunkTokens,
+      reasoningEffort: config.digest.reasoningEffort,
+      maxOutputTokens: config.digest.maxOutputTokens,
+      reasoningBudgetTokens: config.digest.reasoningBudgetTokens,
       llm: {
         provider: config.digest.llm.provider ?? null,
         model: config.digest.llm.model ?? null,
@@ -445,11 +478,15 @@ export function snapshotLiveConfig(config) {
       trackCommitments: config.dream.trackCommitments,
       goalDriftAuditDays: config.dream.goalDriftAuditDays,
       autoCommitCards: config.dream.autoCommitCards,
+      reasoningEffort: config.dream.reasoningEffort,
+      maxOutputTokens: config.dream.maxOutputTokens,
+      reasoningBudgetTokens: config.dream.reasoningBudgetTokens,
       micro: {
         enabled: config.dream.micro.enabled,
         intervalHours: config.dream.micro.intervalHours,
         minNewMessages: config.dream.micro.minNewMessages,
         maxMessagesPerRun: config.dream.micro.maxMessagesPerRun,
+        maxOutputTokens: config.dream.micro.maxOutputTokens,
       },
       llm: {
         provider: config.dream.llm.provider ?? null,

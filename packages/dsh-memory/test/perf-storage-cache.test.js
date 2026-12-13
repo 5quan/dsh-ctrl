@@ -182,7 +182,7 @@ test('SQLite v5->v6 buffer_items migrates losslessly, speeds dedup/forget/settle
 
   const store = createMemoryStore(dbPath)
   try {
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 6)
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 7)
     const bufApi = createBufferApi({ home: dir, config, store, profileApi, lessonApi, clock })
 
     const actualAll = bufApi.listItems()
