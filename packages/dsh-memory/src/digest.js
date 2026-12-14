@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { generateBatchId } from './batch-undo.js'
 import { formatClock, estimateTokens } from './util.js'
 
 const SYNTHETIC_ASSISTANT_ACKS = new Set(['Noted. I have my handoff note and carry on from here.'])
@@ -68,49 +69,146 @@ export function resolveModelSelection(ctx, config, role) {
   return undefined
 }
 
+const UNSUPPORTED_REASONING_PARAM_RE = /(?:reasoning|thinking|budget|effort).*(?:unsupported|unknown|invalid|unrecognized|not allowed|not supported)|(?:unsupported|unknown|unrecognized).*(?:reasoning|thinking|budget|effort)|invalid_request|HTTP 400/i
+
+export function resolveLlmCallOptions(ctx, config, role, { isMicro = false } = {}) {
+  const selection = resolveModelSelection(ctx, config, role)
+  if (!selection) return undefined
+
+  const roleCfg = role === 'digest'
+    ? config?.digest
+    : role === 'dream'
+      ? config?.dream
+      : undefined
+  const effortMode = roleCfg?.reasoningEffort ?? 'low'
+  const out = {
+    provider: selection.provider,
+    model: selection.model,
+  }
+
+  if (effortMode === 'inherit') {
+    if (selection.reasoningEffort) out.reasoningEffort = selection.reasoningEffort
+  } else if (effortMode !== 'none') {
+    out.reasoningEffort = effortMode
+  }
+
+  const maxTokens = role === 'digest'
+    ? (roleCfg?.maxOutputTokens ?? 8192)
+    : role === 'dream'
+      ? (isMicro ? (roleCfg?.micro?.maxOutputTokens ?? 2048) : (roleCfg?.maxOutputTokens ?? 4096))
+      : 4096
+  out.maxTokens = maxTokens
+
+  const budgetTokens = roleCfg?.reasoningBudgetTokens ?? 0
+  if (Number.isInteger(budgetTokens) && budgetTokens > 0) {
+    out.reasoningBudgetTokens = budgetTokens
+  }
+  return out
+}
+
+export function extractFinishUsage(finish, streamUsage = null) {
+  const raw = finish?.usage ?? finish?.tokenUsage ?? streamUsage ?? null
+  if (!raw || typeof raw !== 'object') return null
+  const inputTokens = Number(raw.inputTokens ?? raw.input_tokens ?? raw.promptTokens ?? raw.prompt_tokens ?? 0) || 0
+  const outputTokens = Number(raw.outputTokens ?? raw.output_tokens ?? raw.completionTokens ?? raw.completion_tokens ?? 0) || 0
+  const reasoningTokens = Number(
+    raw.reasoningTokens
+    ?? raw.reasoning_tokens
+    ?? raw.thinkingTokens
+    ?? raw.thinking_tokens
+    ?? raw.outputTokensDetails?.reasoningTokens
+    ?? 0,
+  ) || 0
+  const totalTokens = Number(raw.totalTokens ?? raw.total_tokens ?? (inputTokens + outputTokens)) || (inputTokens + outputTokens)
+  return { inputTokens, outputTokens, reasoningTokens, totalTokens }
+}
+
 export async function callLlmOneShot(ctx, {
   provider,
   model,
   reasoningEffort,
+  reasoningBudgetTokens,
   system,
   prompt,
   maxTokens = 16_384,
   signal,
   emptyRetries = 2,
   retryDelayMs = 1500,
+  onUsage,
+  warn,
 }) {
   if (!ctx?.llm?.stream) {
     throw new Error('ctx.llm.stream is unavailable')
   }
   const maxAttempts = Math.max(0, Number.isInteger(emptyRetries) ? emptyRetries : 2) + 1
+  let activeEffort = reasoningEffort
+  let activeBudget = Number.isInteger(reasoningBudgetTokens) && reasoningBudgetTokens > 0
+    ? reasoningBudgetTokens
+    : undefined
+
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const assembler = new BlockAssembler()
     const request = {
       provider,
       model,
-      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(activeEffort ? { reasoningEffort: activeEffort } : {}),
+      ...(activeBudget ? { reasoningBudgetTokens: activeBudget } : {}),
       system,
       messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
       maxTokens,
       ...(signal ? { signal } : {}),
     }
-    for await (const chunk of ctx.llm.stream(request)) {
-      assembler.push(chunk)
+
+    let streamUsage = null
+    let streamError = null
+    try {
+      for await (const chunk of ctx.llm.stream(request)) {
+        if (chunk?.usage && typeof chunk.usage === 'object') {
+          streamUsage = chunk.usage
+        }
+        assembler.push(chunk)
+      }
+    } catch (error) {
+      streamError = error
     }
-    const finish = assembler.finish
-    if (finish?.kind === 'error') {
-      const code = finish.failure?.code ? ` (${finish.failure.code})` : ''
-      throw new Error(`LLM stream error${code}: ${finish.failure?.message ?? 'unknown error'}`)
+
+    if (!streamError) {
+      const finish = assembler.finish
+      if (finish?.kind === 'aborted') {
+        throw new Error(`LLM stream aborted: ${finish.failure?.message ?? 'aborted'}`)
+      }
+      if (finish?.kind === 'error') {
+        const code = finish.failure?.code ? ` (${finish.failure.code})` : ''
+        streamError = new Error(`LLM stream error${code}: ${finish.failure?.message ?? 'unknown error'}`)
+      }
     }
-    if (finish?.kind === 'aborted') {
-      throw new Error(`LLM stream aborted: ${finish.failure?.message ?? 'aborted'}`)
+
+    if (streamError) {
+      const msg = streamError?.message ?? String(streamError)
+      const canDegradeBudget = activeBudget !== undefined && UNSUPPORTED_REASONING_PARAM_RE.test(msg)
+      const canDegradeEffort = !canDegradeBudget && activeEffort !== undefined && UNSUPPORTED_REASONING_PARAM_RE.test(msg)
+      if ((canDegradeBudget || canDegradeEffort) && !signal?.aborted) {
+        if (canDegradeBudget) {
+          warn?.('dsh-memory: provider rejected reasoningBudgetTokens=%d, retrying without budget: %s', activeBudget, msg)
+          activeBudget = undefined
+        } else {
+          warn?.('dsh-memory: provider rejected reasoningEffort=%s, retrying without reasoningEffort: %s', activeEffort, msg)
+          activeEffort = undefined
+        }
+        attempt -= 1
+        continue
+      }
+      throw streamError
     }
+
+    const usage = extractFinishUsage(assembler.finish, streamUsage)
     const text = assembler.blocks()
       .filter(block => block?.type === 'text' && typeof block.text === 'string')
       .map(block => block.text)
       .join('\n')
       .trim()
     if (text !== '') {
+      if (usage) onUsage?.(usage)
       return text
     }
     if (attempt + 1 < maxAttempts && !signal?.aborted) {
@@ -157,7 +255,7 @@ function buildDigestPrompt({ logicalDate, transcriptText, notes }) {
   return `目标逻辑日期：${logicalDate}\n\n请根据以下对话原文生成 "# ${logicalDate} 日报"：\n\n${transcriptText}${noteBlock}`
 }
 
-export function createDigestApi({ ctx, config, store, bufferApi, profileApi, journalApi, entityApi, lessonApi, historyApi, clock = { now: () => Date.now() }, warn = () => {} }) {
+export function createDigestApi({ ctx, config, store, bufferApi, profileApi, journalApi, entityApi, lessonApi, historyApi, batchUndoApi, clock = { now: () => Date.now() }, warn = () => {} }) {
   async function generateDailyDigest(logicalDate, { scope = 'default', force = false, signal } = {}) {
     const existing = journalApi.readJournal(config.home, logicalDate, { scope })
     if (existing !== '' && !force) {
@@ -173,9 +271,19 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
       return { ok: true, skipped: true, reason: 'NO_MESSAGES', logicalDate }
     }
 
-    const selection = resolveModelSelection(ctx, config, 'digest')
+    const selection = resolveLlmCallOptions(ctx, config, 'digest')
     if (!selection) {
       throw new Error('No LLM provider/model resolved for daily digest generation')
+    }
+
+    const llmUsage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, calls: 0 }
+    const trackUsage = (usage) => {
+      if (!usage) return
+      llmUsage.calls += 1
+      llmUsage.inputTokens += usage.inputTokens ?? 0
+      llmUsage.outputTokens += usage.outputTokens ?? 0
+      llmUsage.reasoningTokens += usage.reasoningTokens ?? 0
+      llmUsage.totalTokens += usage.totalTokens ?? 0
     }
 
     const chunks = chunkMessages(messages, config.digest.maxChunkTokens, config.timeZone)
@@ -188,6 +296,8 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
         system: DIGEST_SYSTEM_PROMPT,
         prompt: buildDigestPrompt({ logicalDate, transcriptText, notes }),
         signal,
+        onUsage: trackUsage,
+        warn,
       })
     } else {
       // Intra-day Map-Reduce so long days fit comfortably without cross-day summarization
@@ -199,6 +309,8 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
           system: CHUNK_MAP_SYSTEM_PROMPT,
           prompt: partPrompt,
           signal,
+          onUsage: trackUsage,
+          warn,
         })
         partialSummaries.push(`### 分块 ${i + 1}\n${part}`)
       }
@@ -211,7 +323,15 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
           notes,
         }),
         signal,
+        onUsage: trackUsage,
+        warn,
       })
+    }
+
+    if (llmUsage.calls > 0) {
+      try {
+        store.setMeta('llm:usage:digest', { logicalDate, scope, ...llmUsage, at: clock.now() }, clock.now())
+      } catch {}
     }
 
     const { markdown, unverifiedAnchors, repairedAnchors = [] } = journalApi.verifyJournalAnchors(rawDigest, logicalDate, store, { scope })
@@ -268,6 +388,37 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
       warn('dsh-memory: lesson buffer item %s was not auto-committed (%s)', warning.id, warning.reason)
     }
 
+    const allSettlementOps = [
+      ...(profileSettlement.operations ?? []),
+      ...(entitySettlement.operations ?? []),
+      ...(lessonSettlement.operations ?? []),
+    ]
+    let settlementBatchId = null
+    if (allSettlementOps.length > 0 && (batchUndoApi || store?.insertBatchAudit)) {
+      settlementBatchId = generateBatchId('settle', logicalDate)
+      const summary = `日报日结结算 ${logicalDate}（${allSettlementOps.length} 项）`
+      if (batchUndoApi?.recordBatch) {
+        batchUndoApi.recordBatch({
+          batchId: settlementBatchId,
+          kind: 'settle',
+          scope,
+          logicalDate,
+          summary,
+          operations: allSettlementOps,
+        })
+      } else {
+        store.insertBatchAudit({
+          batchId: settlementBatchId,
+          kind: 'settle',
+          scope,
+          logicalDate,
+          summary,
+          operations: allSettlementOps,
+          createdAt: clock.now(),
+        })
+      }
+    }
+
     let historyRefresh = null
     if (scope === 'default' && historyApi && config.sections.historyOverview.enabled) {
       try {
@@ -289,8 +440,10 @@ export function createDigestApi({ ctx, config, store, bufferApi, profileApi, jou
       profileSettlement,
       entitySettlement,
       lessonSettlement,
+      settlementBatchId,
       historyRefresh,
       chunks: chunks.length,
+      llmUsage,
     }
   }
 

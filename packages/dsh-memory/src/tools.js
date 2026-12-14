@@ -1,4 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { createBatchUndoApi } from './batch-undo.js'
 import { VALID_MEMORY_MODES, VALID_SCENE_MODES } from './config.js'
 import { MemoryGuardError } from './guard.js'
 import * as defaultProfileApi from './profile.js'
@@ -78,9 +79,7 @@ function formatContextWindowLines(ctxRes, { maxCharsPerMessage = 800, maxTotalCh
     .filter(Boolean)
 }
 
-const COMPACT_HIDDEN_ADMIN_TOOLS = new Set([
-  'memory_rollback',
-])
+const COMPACT_HIDDEN_ADMIN_TOOLS = new Set([])
 
 export function createToolsApi({
   ctx,
@@ -99,8 +98,12 @@ export function createToolsApi({
   profileApi = defaultProfileApi,
   dreamApi,
   vectorApi,
+  batchUndoApi,
   clock = { now: () => Date.now() },
 }) {
+  const effectiveBatchUndoApi = batchUndoApi ?? (store?.getBatchAudit
+    ? createBatchUndoApi({ config, store, profileApi, entityApi, lessonApi, bufferApi, commitmentsApi, contextApi, clock })
+    : null)
   function currentLogicalDate() {
     return logicalDateOf(clock.now(), {
       timeZone: config.timeZone,
@@ -492,9 +495,9 @@ export function createToolsApi({
         if (nextStatus === 'approved' && shouldSettle && profileApi) {
           const updatedSet = new Set(updated)
           const dates = existingItems.filter(i => updatedSet.has(i.id)).map(i => i.logical_date)
-          const settlement = await bufferApi.settleDates({ dates, scope, store, profileApi, entityApi, lessonApi, config })
+          const settlement = await bufferApi.settleDates({ dates, scope, store, profileApi, entityApi, lessonApi, config, batchUndoApi: effectiveBatchUndoApi })
           if (settlement.committedCount > 0) contextApi?.invalidateSnapshots?.()
-          return `Updated ${updated.length} buffer item(s) to "approved": ${updated.join(', ')}. Immediate settlement committed ${settlement.committedCount} item(s).`
+          return `Updated ${updated.length} buffer item(s) to "approved": ${updated.join(', ')}. Immediate settlement committed ${settlement.committedCount} item(s)${settlement.batchId ? ` (batch=${settlement.batchId})` : ''}.`
         }
         if (nextStatus === 'approved') {
           return `Updated ${updated.length} buffer item(s) to "approved": ${updated.join(', ')}. They will be settled into PROFILE.md/entities during daily rollover (or run memory_digest_now with today's date if immediate settlement is explicitly requested).`
@@ -620,7 +623,7 @@ export function createToolsApi({
         ]
         return [
           `Generated journal for ${targetDate} (${res.chunks} chunk(s)): ${res.path}`,
-          `Notes closed: ${res.closedNotes.length}, Profile committed: ${res.profileSettlement.committed.length}, Deferred: ${res.profileSettlement.deferred.length}${entityCountText}${lessonCountText}`,
+          `Notes closed: ${res.closedNotes.length}, Profile committed: ${res.profileSettlement.committed.length}, Deferred: ${res.profileSettlement.deferred.length}${entityCountText}${lessonCountText}${res.settlementBatchId ? ` (batch=${res.settlementBatchId})` : ''}`,
           ...(res.unverifiedAnchors.length > 0 ? [`Stripped unverified anchors: ${res.unverifiedAnchors.join(', ')}`] : []),
           ...(allWarnings.length > 0
             ? [`Warnings: ${allWarnings.map(w => `${w.id}:${w.reason}`).join(', ')}`]
@@ -747,6 +750,16 @@ export function createToolsApi({
           })
           : { synced: false, updated: 0, removed: 0 }
 
+        const purgedBatches = store?.purgeBatchAuditsForForget
+          ? store.purgeBatchAuditsForForget({
+            anchors: anchorsToReject,
+            keyword: cleanKeyword,
+            entryIds: [...redactedProfile.removedIds, ...rejectedBufferIds],
+            date: cleanDate,
+            scope,
+          })
+          : { purgedRows: 0, purgedOps: 0 }
+
         contextApi.invalidateSnapshots()
 
         return [
@@ -760,6 +773,7 @@ export function createToolsApi({
           `Purged ${purgedRetired.purgedCount} retired record(s).`,
           `Cleared ${clearedCommitments.removedCount} commitment(s).`,
           `Reconciled embeddings (updated=${reconciledEmbeddings.updated}, removed=${reconciledEmbeddings.removed + (deleted.deletedEmbeddings ?? 0)}).`,
+          `Purged ${purgedBatches.purgedRows} batch audit(s) (${purgedBatches.purgedOps} op(s)).`,
         ].join(' ')
       },
     }),
@@ -1232,7 +1246,7 @@ export function createToolsApi({
         ]
         return [
           `Morning briefing confirmed: approved=${res.approved.length} (${res.approved.join(', ') || 'none'}), rejected=${res.rejected.length} (${res.rejected.join(', ') || 'none'}).`,
-          ...(res.settlement ? [`Immediate settlement committed ${res.settlement.committedCount} item(s).`] : []),
+          ...(res.settlement ? [`Immediate settlement committed ${res.settlement.committedCount} item(s)${res.settlement.batchId ? ` (batch=${res.settlement.batchId})` : ''}.`] : []),
           ...(warnings.length > 0 ? [`Warnings: ${warnings.map(w => `${w.id}:${w.reason}`).join(', ')}`] : []),
         ].join(' ')
       },
@@ -1280,8 +1294,12 @@ export function createToolsApi({
         if (res.skipped) {
           return `Dream${dreamMode === 'micro' ? ' (micro)' : ''} skipped: ${res.reason}.`
         }
+        const batchPart = res.batchId ? `, batch=${res.batchId}` : ''
+        const usagePart = res.llmUsage
+          ? `, tokens(in=${res.llmUsage.inputTokens}, out=${res.llmUsage.outputTokens}, reasoning=${res.llmUsage.reasoningTokens})`
+          : ''
         const header = [
-          `Dream${dreamMode === 'micro' ? ' (micro)' : ''} ${dryRun ? 'dry-run' : 'completed'} for ${res.todayDate} (scope=${res.scope}, llm=${res.llmStatus}${res.degraded ? ', degraded/watermark-held' : ''}):`,
+          `Dream${dreamMode === 'micro' ? ' (micro)' : ''} ${dryRun ? 'dry-run' : 'completed'} for ${res.todayDate} (scope=${res.scope}, llm=${res.llmStatus}${res.degraded ? ', degraded/watermark-held' : ''}${batchPart}${usagePart}):`,
           `Accepted proposals: ${res.proposals.length} (written=${res.writtenProposals.length}, profile cap=${res.maxProfileProposals}, add cap=${res.maxProfileAdds} across ${res.nonPinnedCount} non-pinned entries).`,
         ]
         if (res.proposals.length > 0) {
@@ -1302,20 +1320,68 @@ export function createToolsApi({
 
     defineMemoryTool({
       name: 'memory_rollback',
-      description: 'Roll back a retired or replaced PROFILE.md entry by entryId using append-only retired.jsonl audit history, then invalidate prompt snapshots.',
+      description: 'List recent Dream/settlement batches or atomically roll back a batch by batchId or a retired/replaced PROFILE.md entry by entryId, then invalidate prompt snapshots.',
       parameters: {
-        entryId: { type: 'string', required: true, description: 'PROFILE.md entry id to restore (e.g. prof_01).' },
+        action: { type: 'string', enum: ['rollback', 'list'], description: 'Operation: "rollback" (default) or "list" recent recorded batches.' },
+        entryId: { type: 'string', description: 'PROFILE.md entry id to restore (e.g. prof_01).' },
+        batchId: { type: 'string', description: 'Dream/Micro-Dream/settlement batchId to atomically roll back (e.g. dream-20261213-a1b2c3).' },
+        kind: { type: 'string', enum: ['dream', 'micro', 'settle'], description: 'Optional batch kind filter when action="list".' },
+        limit: { type: 'number', description: 'Max batches to list when action="list" (default 10).' },
       },
       output: stringOutput,
+      isConcurrencySafe: args => args?.action === 'list',
       async execute(args, exec) {
         const sessionId = exec.agent?.id
         const mode = effectiveModeOf(sessionId)
-        if (mode !== 'full') {
-          return `Cannot rollback PROFILE.md while session mode is "${mode}".`
+        if (mode === 'off') {
+          return 'Memory is disabled (mode=off) for this session.'
         }
+
+        const action = args.action === 'list' ? 'list' : 'rollback'
+        if (action === 'list') {
+          if (!effectiveBatchUndoApi) {
+            return 'Batch audit module is not available.'
+          }
+          const scope = sessionScopeOf(sessionId)
+          const batches = effectiveBatchUndoApi.listBatches({
+            scope,
+            ...(args.kind ? { kind: args.kind } : {}),
+            limit: Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 10,
+          })
+          if (batches.length === 0) {
+            return `No recorded batches for scope="${scope}".`
+          }
+          return [
+            `Recorded batches (${batches.length}, scope=${scope}):`,
+            ...batches.map(b => `- [${b.batchId}] (${b.kind} | ${b.status} | ${b.logicalDate || 'n/a'} | ops=${b.operations.length}) ${b.summary}`),
+          ].join('\n')
+        }
+
+        if (mode !== 'full') {
+          return `Cannot rollback memory while session mode is "${mode}".`
+        }
+
+        const batchId = args.batchId?.trim()
+        if (batchId) {
+          if (!effectiveBatchUndoApi) {
+            return 'Batch audit module is not available.'
+          }
+          const res = await effectiveBatchUndoApi.rollbackBatch(batchId)
+          if (!res.ok) {
+            return `Batch rollback failed for "${batchId}": ${res.reason}.`
+          }
+          if (res.alreadyUndone) {
+            return `Batch ${res.batchId} was already rolled back earlier (no changes applied).`
+          }
+          const conflictText = res.skippedConflicts.length > 0
+            ? ` Skipped conflicts (${res.skippedConflicts.length}): ${res.skippedConflicts.map(c => `${c.type}:${c.target}(${c.reason})`).join(', ')}.`
+            : ''
+          return `Rolled back batch ${res.batchId} (${res.kind}): restored ${res.restoredCount} item(s).${conflictText}`
+        }
+
         const entryId = args.entryId?.trim()
         if (!entryId) {
-          return 'Please provide entryId to roll back.'
+          return 'Please provide entryId or batchId to roll back (or pass action="list").'
         }
         const res = await profileApi.rollbackProfileEntry(config.home, entryId, {
           maxTokens: config.sections.profile.maxTokens,

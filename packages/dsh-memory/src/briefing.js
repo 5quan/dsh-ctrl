@@ -168,6 +168,7 @@ export function createBriefingApi({
   lessonApi,
   commitmentsApi,
   contextApi,
+  batchUndoApi,
   clock = { now: () => Date.now() },
 }) {
   function currentLogicalDate() {
@@ -369,6 +370,7 @@ export function createBriefingApi({
         entityApi,
         lessonApi,
         config,
+        batchUndoApi,
       })
       if (settlement.committedCount > 0) {
         contextApi?.invalidateSnapshots?.()

@@ -1,7 +1,8 @@
 import { rmSync, statSync } from 'node:fs'
 import { mkdir, open } from 'node:fs/promises'
 import { join } from 'node:path'
-import { callLlmOneShot, resolveModelSelection } from './digest.js'
+import { generateBatchId } from './batch-undo.js'
+import { callLlmOneShot, resolveLlmCallOptions, resolveModelSelection } from './digest.js'
 import { computeContentHash, detectPromptInjection, detectSecret, normalizeContentForHash } from './guard.js'
 import { parseJournalSections } from './journal.js'
 import { clipText, estimateTokens, logicalDateOf, slugifyName } from './util.js'
@@ -268,6 +269,7 @@ export function createDreamApi({
   historyApi,
   commitmentsApi,
   contextApi,
+  batchUndoApi,
   clock = { now: () => Date.now() },
   warn = () => {},
 }) {
@@ -591,6 +593,42 @@ export function createDreamApi({
     return out
   }
 
+  function recordDreamBatch({ kind, scope, todayDate, writtenProposals, commitmentUpdates }) {
+    if (!batchUndoApi?.recordBatch && !store?.insertBatchAudit) return null
+    const ops = []
+    for (const item of writtenProposals) {
+      if (item?.batchOp) ops.push(item.batchOp)
+    }
+    for (const item of commitmentUpdates?.opened ?? []) {
+      ops.push({
+        type: 'commitment',
+        op: 'open',
+        commitmentId: item.id,
+        scope,
+        contentHash: item.contentHash,
+        anchor: item.anchor ?? null,
+      })
+    }
+    for (const id of commitmentUpdates?.closed ?? []) {
+      ops.push({
+        type: 'commitment',
+        op: 'close',
+        commitmentId: id,
+        scope,
+        anchor: null,
+      })
+    }
+    if (ops.length === 0) return null
+    const batchId = generateBatchId(kind, todayDate)
+    const summary = `${kind === 'micro' ? '盘中微梦' : '后台 Dream'} ${todayDate}（${ops.length} 项）`
+    if (batchUndoApi?.recordBatch) {
+      batchUndoApi.recordBatch({ batchId, kind, scope, logicalDate: todayDate, summary, operations: ops })
+    } else {
+      store.insertBatchAudit({ batchId, kind, scope, logicalDate: todayDate, summary, operations: ops, createdAt: clock.now() })
+    }
+    return batchId
+  }
+
   function applyCommitmentUpdates(rawCommitments, { scope, todayDate, source }) {
     if (!commitmentsApi || config.dream?.trackCommitments === false || !Array.isArray(rawCommitments)) {
       return { opened: [], closed: [] }
@@ -603,8 +641,9 @@ export function createDreamApi({
       if (op === 'close') {
         const id = typeof c.id === 'string' ? c.id.trim() : ''
         if (id) {
+          const openBefore = commitmentsApi.listCommitments?.({ scope, statuses: ['open'] })?.some(item => item.id === id) ?? true
           const res = commitmentsApi.updateCommitmentStatus([id], 'done', { scope, reason: `closed by ${source}` })
-          closed.push(...(res.updated ?? []))
+          if (openBefore) closed.push(...(res.updated ?? []))
         }
         continue
       }
@@ -866,11 +905,17 @@ export function createDreamApi({
           ),
         )
         if (canAutoCommitCard) {
+          const cardName = p.target.startsWith('entity:')
+            ? p.target.slice('entity:'.length).trim()
+            : p.target.slice('lesson:'.length).trim()
+          const existedBefore = p.target.startsWith('entity:')
+            ? Boolean(entityApi.readEntity?.(config.home, cardName))
+            : Boolean(lessonApi.readLesson?.(config.home, cardName))
           let commitRes = null
           try {
             if (p.target.startsWith('entity:')) {
               commitRes = await entityApi.upsertEntity(config.home, {
-                name: p.target.slice('entity:'.length).trim(),
+                name: cardName,
                 aliases: p.aliases,
                 op: 'add',
                 content: p.content,
@@ -882,7 +927,7 @@ export function createDreamApi({
               })
             } else {
               commitRes = await lessonApi.upsertLesson(config.home, {
-                name: p.target.slice('lesson:'.length).trim(),
+                name: cardName,
                 tags: p.tags,
                 triggers: p.triggers,
                 op: 'add',
@@ -914,6 +959,30 @@ export function createDreamApi({
             } else if (typeof bufferApi.updateStatuses === 'function') {
               await bufferApi.updateStatuses([created.id], 'committed', { by: 'dream-auto-card', reason: commitReason })
             }
+            const isEntityTarget = p.target.startsWith('entity:')
+            const batchOp = !commitRes.duplicate
+              ? (isEntityTarget
+                ? {
+                  type: 'entity',
+                  op: 'add',
+                  slug: commitRes.slug,
+                  name: cardName,
+                  factId: commitRes.factId,
+                  contentHash: computeContentHash(p.content),
+                  createdCard: !existedBefore,
+                  anchor: verifiedAnchor,
+                }
+                : {
+                  type: 'lesson',
+                  op: 'add',
+                  slug: commitRes.slug,
+                  name: cardName,
+                  entryId: commitRes.entryId,
+                  contentHash: computeContentHash(p.content),
+                  createdCard: !existedBefore,
+                  anchor: verifiedAnchor,
+                })
+              : null
             written.push({
               ...created,
               status: 'committed',
@@ -921,11 +990,24 @@ export function createDreamApi({
               cardResult: commitRes,
               resolvedSourceType: sourceType,
               resolvedProducer: producer,
+              ...(batchOp ? { batchOp } : {}),
             })
             continue
           }
         }
-        written.push({ ...created, resolvedSourceType: sourceType, resolvedProducer: producer })
+        written.push({
+          ...created,
+          resolvedSourceType: sourceType,
+          resolvedProducer: producer,
+          batchOp: {
+            type: 'buffer_proposal',
+            bufferId: created.id,
+            logicalDate: todayDate,
+            scope,
+            contentHash: computeContentHash(p.content),
+            anchor: p.evidenceAnchor ?? null,
+          },
+        })
       }
     }
     return written
@@ -960,7 +1042,7 @@ export function createDreamApi({
         return { ok: true, skipped: true, mode: 'micro', reason: 'NO_NEW_MESSAGES', todayDate }
       }
 
-      const selection = resolveModelSelection(ctx, config, 'dream')
+      const selection = resolveLlmCallOptions(ctx, config, 'dream', { isMicro: true })
       if (!selection) {
         return {
           ok: true,
@@ -1025,6 +1107,7 @@ export function createDreamApi({
       let degraded = false
       let llmCandidates = []
       let parsedCommitments = []
+      let llmUsage = null
 
       try {
         const rawLlm = await callLlmOneShot(ctx, {
@@ -1032,6 +1115,8 @@ export function createDreamApi({
           system: MICRO_DREAM_SYSTEM_PROMPT,
           prompt,
           signal,
+          onUsage: (usage) => { llmUsage = usage },
+          warn,
         })
         const env = parseDreamEnvelope(rawLlm)
         llmCandidates = normalizeProposalList(env.proposals, {
@@ -1064,6 +1149,9 @@ export function createDreamApi({
       const commitmentUpdates = !dryRun && llmStatus === 'ok'
         ? applyCommitmentUpdates(parsedCommitments, { scope, todayDate, source: 'micro-dream' })
         : { opened: [], closed: [] }
+      const batchId = dryRun
+        ? null
+        : recordDreamBatch({ kind: 'micro', scope, todayDate, writtenProposals, commitmentUpdates })
 
       const maxProcessedId = newMessages.reduce((maxId, m) => (Number(m.id) > maxId ? Number(m.id) : maxId), afterId)
       if (!dryRun && llmStatus === 'ok') {
@@ -1075,6 +1163,7 @@ export function createDreamApi({
             lastProcessedMessageId: maxProcessedId,
             totalRuns: (meta?.totalRuns ?? 0) + 1,
             lastProposalCount: writtenProposals.length,
+            ...(llmUsage ? { lastUsage: llmUsage } : {}),
           },
           nowMs,
         )
@@ -1090,6 +1179,8 @@ export function createDreamApi({
         llmStatus,
         degraded,
         ...(llmError ? { llmError } : {}),
+        ...(llmUsage ? { llmUsage } : {}),
+        ...(batchId ? { batchId } : {}),
         newMessagesCount: newMessages.length,
         maxMessagesPerRun,
         lastProcessedMessageId: !dryRun && llmStatus === 'ok' ? maxProcessedId : afterId,
@@ -1178,6 +1269,7 @@ export function createDreamApi({
       const llmCandidates = []
       let parsedCommitments = []
       let parsedGoalDrift = null
+      let llmUsage = null
 
       const trackCommitments = Boolean(commitmentsApi && config.dream?.trackCommitments !== false)
       const driftAuditInterval = config.dream?.goalDriftAuditDays ?? 7
@@ -1200,7 +1292,7 @@ export function createDreamApi({
       )
 
       if (shouldInvokeLlm) {
-        const selection = resolveModelSelection(ctx, config, 'dream')
+        const selection = resolveLlmCallOptions(ctx, config, 'dream', { isMicro: false })
         if (!selection) {
           llmStatus = 'skipped_no_model'
         } else {
@@ -1272,6 +1364,8 @@ export function createDreamApi({
               system: DREAM_SYSTEM_PROMPT,
               prompt,
               signal,
+              onUsage: (usage) => { llmUsage = usage },
+              warn,
             })
             const env = parseDreamEnvelope(rawLlm)
             llmCandidates.push(...normalizeProposalList(env.proposals))
@@ -1305,6 +1399,10 @@ export function createDreamApi({
       const commitmentUpdates = !dryRun && llmStatus === 'ok'
         ? applyCommitmentUpdates(parsedCommitments, { scope, todayDate, source: 'dream' })
         : { opened: [], closed: [] }
+
+      const batchId = dryRun
+        ? null
+        : recordDreamBatch({ kind: 'dream', scope, todayDate, writtenProposals, commitmentUpdates })
 
       let savedGoalDrift = null
       if (!dryRun && llmStatus === 'ok' && shouldAuditGoalDrift && parsedGoalDrift && commitmentsApi) {
@@ -1362,6 +1460,7 @@ export function createDreamApi({
               lastNewJournalsCount: newJournals.length,
               totalRuns: (meta?.totalRuns ?? 0) + 1,
               lastProposalCount: writtenProposals.length,
+              ...(llmUsage ? { lastUsage: llmUsage } : {}),
             },
             clock.now(),
           )
@@ -1377,6 +1476,8 @@ export function createDreamApi({
         llmStatus,
         degraded,
         ...(llmError ? { llmError } : {}),
+        ...(llmUsage ? { llmUsage } : {}),
+        ...(batchId ? { batchId } : {}),
         newJournalsCount: newJournals.length,
         maxJournalChars,
         maxJournalsPerRun,

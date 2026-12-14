@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { computeContentHash } from './guard.js'
 import { parseAnchor } from './util.js'
 
-const SCHEMA_VERSION = 6
+const SCHEMA_VERSION = 7
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -126,6 +126,20 @@ CREATE INDEX IF NOT EXISTS idx_buffer_status_scope ON buffer_items(status, scope
 CREATE INDEX IF NOT EXISTS idx_buffer_date_scope ON buffer_items(logical_date, scope, status);
 CREATE INDEX IF NOT EXISTS idx_buffer_hash ON buffer_items(content_hash, scope, target, status);
 CREATE INDEX IF NOT EXISTS idx_buffer_anchor ON buffer_items(anchor);
+
+CREATE TABLE IF NOT EXISTS batch_audit (
+  batch_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'default',
+  logical_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'applied',
+  summary TEXT NOT NULL DEFAULT '',
+  operations_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  undone_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_batch_audit_scope_created ON batch_audit(scope, created_at DESC);
 `
 
 const likeEscape = term => `%${String(term).replace(/[\\%_]/g, char => `\\${char}`)}%`
@@ -417,6 +431,22 @@ export function createMemoryStore(dbPath) {
     WHERE r.status IS NULL OR r.status != 'done'
     ORDER BY m.logical_date ASC
   `)
+  const stmtInsertBatchAudit = db.prepare(`
+    INSERT INTO batch_audit (batch_id, kind, scope, logical_date, status, summary, operations_json, created_at, undone_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    ON CONFLICT(batch_id) DO UPDATE SET
+      kind = excluded.kind,
+      scope = excluded.scope,
+      logical_date = excluded.logical_date,
+      status = excluded.status,
+      summary = excluded.summary,
+      operations_json = excluded.operations_json,
+      created_at = excluded.created_at
+  `)
+  const stmtGetBatchAudit = db.prepare('SELECT * FROM batch_audit WHERE batch_id = ?')
+  const stmtMarkBatchUndone = db.prepare('UPDATE batch_audit SET status = ?, undone_at = ? WHERE batch_id = ?')
+  const stmtDeleteBatchAudit = db.prepare('DELETE FROM batch_audit WHERE batch_id = ?')
+  const stmtUpdateBatchAuditOps = db.prepare('UPDATE batch_audit SET operations_json = ?, summary = ? WHERE batch_id = ?')
 
   let closed = false
   let txDepth = 0
@@ -1212,6 +1242,162 @@ export function createMemoryStore(dbPath) {
     return stmtClearBufferItems.run().changes
   }
 
+  function rowToBatchAudit(row) {
+    if (!row) return undefined
+    let operations = []
+    try {
+      const parsed = JSON.parse(row.operations_json || '[]')
+      if (Array.isArray(parsed)) operations = parsed
+    } catch {}
+    return {
+      batchId: row.batch_id,
+      kind: row.kind,
+      scope: row.scope ?? 'default',
+      logicalDate: row.logical_date,
+      status: row.status ?? 'applied',
+      summary: row.summary ?? '',
+      operations,
+      createdAt: row.created_at,
+      undoneAt: row.undone_at ?? null,
+    }
+  }
+
+  function insertBatchAudit({
+    batchId,
+    kind,
+    scope = 'default',
+    logicalDate = '',
+    status = 'applied',
+    summary = '',
+    operations = [],
+    createdAt = Date.now(),
+  } = {}) {
+    if (!batchId) throw new Error('insertBatchAudit requires batchId')
+    stmtInsertBatchAudit.run(
+      String(batchId),
+      String(kind || 'dream'),
+      String(scope || 'default'),
+      String(logicalDate || ''),
+      String(status || 'applied'),
+      String(summary || ''),
+      JSON.stringify(Array.isArray(operations) ? operations : []),
+      Number.isFinite(createdAt) ? createdAt : Date.now(),
+    )
+    return getBatchAudit(batchId)
+  }
+
+  function getBatchAudit(batchId) {
+    if (!batchId) return undefined
+    return rowToBatchAudit(stmtGetBatchAudit.get(String(batchId).trim()))
+  }
+
+  function listBatchAudits({ scope, kind, status, limit = 20 } = {}) {
+    const where = []
+    const args = []
+    if (scope) {
+      where.push('scope = ?')
+      args.push(String(scope))
+    }
+    if (kind) {
+      where.push('kind = ?')
+      args.push(String(kind))
+    }
+    if (status) {
+      where.push('status = ?')
+      args.push(String(status))
+    }
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 20
+    const sql = `SELECT * FROM batch_audit${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`
+    return db.prepare(sql).all(...args, safeLimit).map(rowToBatchAudit)
+  }
+
+  function markBatchAuditUndone(batchId, { undoneAt = Date.now(), status = 'undone' } = {}) {
+    if (!batchId) return undefined
+    stmtMarkBatchUndone.run(String(status || 'undone'), Number.isFinite(undoneAt) ? undoneAt : Date.now(), String(batchId).trim())
+    return getBatchAudit(batchId)
+  }
+
+  function opMatchesForget(op, { anchorSet, idSet, date, lowerKeyword }) {
+    if (!op || typeof op !== 'object') return false
+    if (anchorSet.size > 0) {
+      const candidateAnchors = [op.anchor, op.previousEntry?.source, op.previousFact?.source].filter(Boolean)
+      if (candidateAnchors.some(a => anchorSet.has(a))) return true
+    }
+    if (idSet.size > 0) {
+      const candidateIds = [
+        op.entryId,
+        op.factId,
+        op.bufferId,
+        op.commitmentId,
+        op.previousEntry?.id,
+        op.previousFact?.id,
+      ].filter(Boolean)
+      if (candidateIds.some(id => idSet.has(id))) return true
+    }
+    if (date && op.logicalDate === date) return true
+    if (lowerKeyword !== undefined && JSON.stringify(op).toLowerCase().includes(lowerKeyword)) return true
+    return false
+  }
+
+  function purgeBatchAuditsForForget({ anchors = [], keyword, entryIds = [], date, scope } = {}) {
+    const anchorSet = new Set((Array.isArray(anchors) ? anchors : []).filter(Boolean).map(String))
+    const idSet = new Set((Array.isArray(entryIds) ? entryIds : []).filter(Boolean).map(String))
+    const lowerKeyword = typeof keyword === 'string' && keyword.trim() !== '' ? keyword.trim().toLowerCase() : undefined
+    const cleanDate = typeof date === 'string' && date.trim() !== '' ? date.trim() : undefined
+
+    if (anchorSet.size === 0 && idSet.size === 0 && lowerKeyword === undefined && cleanDate === undefined) {
+      return { purgedRows: 0, purgedOps: 0 }
+    }
+
+    const rows = scope
+      ? db.prepare('SELECT * FROM batch_audit WHERE scope = ?').all(String(scope))
+      : db.prepare('SELECT * FROM batch_audit').all()
+    if (rows.length === 0) return { purgedRows: 0, purgedOps: 0 }
+
+    let purgedRows = 0
+    let purgedOps = 0
+    runInTransaction(() => {
+      for (const row of rows) {
+        const wholeDateHit = cleanDate !== undefined && row.logical_date === cleanDate
+        let ops = []
+        try {
+          const parsed = JSON.parse(row.operations_json || '[]')
+          if (Array.isArray(parsed)) ops = parsed
+        } catch {}
+
+        if (wholeDateHit) {
+          stmtDeleteBatchAudit.run(row.batch_id)
+          purgedRows += 1
+          purgedOps += ops.length
+          continue
+        }
+
+        const keptOps = []
+        let removedFromRow = 0
+        for (const op of ops) {
+          if (opMatchesForget(op, { anchorSet, idSet, date: cleanDate, lowerKeyword })) {
+            removedFromRow += 1
+          } else {
+            keptOps.push(op)
+          }
+        }
+        const summaryHit = lowerKeyword !== undefined && String(row.summary ?? '').toLowerCase().includes(lowerKeyword)
+        if (removedFromRow === 0 && !summaryHit) continue
+
+        if (keptOps.length === 0) {
+          stmtDeleteBatchAudit.run(row.batch_id)
+          purgedRows += 1
+          purgedOps += removedFromRow
+        } else {
+          const nextSummary = summaryHit ? '[redacted]' : String(row.summary ?? '')
+          stmtUpdateBatchAuditOps.run(JSON.stringify(keptOps), nextSummary, row.batch_id)
+          purgedOps += removedFromRow
+        }
+      }
+    })
+    return { purgedRows, purgedOps }
+  }
+
   function rebuildFts() {
     db.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
   }
@@ -1271,6 +1457,11 @@ export function createMemoryStore(dbPath) {
     listPendingRolloverEntries,
     listPendingRolloverDates,
     deleteMessages,
+    insertBatchAudit,
+    getBatchAudit,
+    listBatchAudits,
+    markBatchAuditUndone,
+    purgeBatchAuditsForForget,
     rebuildFts,
     close,
   }

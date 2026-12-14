@@ -18,6 +18,7 @@ import { createIngestApi } from './src/ingest.js'
 import { createContextApi } from './src/context.js'
 import { createToolsApi } from './src/tools.js'
 import { createVectorApi } from './src/vector.js'
+import { createBatchUndoApi } from './src/batch-undo.js'
 import { createPublicService, DAY_ROLLED_OVER_EVENT, SERVICE_NAME } from './src/service.js'
 
 export { DAY_ROLLED_OVER_EVENT, SERVICE_NAME }
@@ -56,6 +57,18 @@ export function createMemoryRuntime(ctx, rawConfig = {}, deps = {}) {
     invalidateSnapshots: opts => contextApi?.invalidateSnapshots?.(opts),
   }
 
+  const batchUndoApi = createBatchUndoApi({
+    config,
+    store,
+    profileApi,
+    entityApi,
+    lessonApi,
+    bufferApi,
+    commitmentsApi,
+    contextApi: snapshotFacade,
+    clock,
+  })
+
   const historyApi = createHistoryApi({
     ctx,
     config,
@@ -77,6 +90,7 @@ export function createMemoryRuntime(ctx, rawConfig = {}, deps = {}) {
     historyApi,
     commitmentsApi,
     contextApi: snapshotFacade,
+    batchUndoApi,
     clock,
     warn,
   })
@@ -90,6 +104,7 @@ export function createMemoryRuntime(ctx, rawConfig = {}, deps = {}) {
     entityApi,
     lessonApi,
     historyApi,
+    batchUndoApi,
     clock,
     warn,
   })
@@ -116,6 +131,7 @@ export function createMemoryRuntime(ctx, rawConfig = {}, deps = {}) {
     lessonApi,
     commitmentsApi,
     contextApi: snapshotFacade,
+    batchUndoApi,
     clock,
   })
 
@@ -173,6 +189,7 @@ export function createMemoryRuntime(ctx, rawConfig = {}, deps = {}) {
     profileApi,
     dreamApi,
     vectorApi,
+    batchUndoApi,
     clock,
   })
   const publicService = createPublicService({
@@ -233,6 +250,7 @@ export function createMemoryRuntime(ctx, rawConfig = {}, deps = {}) {
     contextApi,
     toolsApi,
     vectorApi,
+    batchUndoApi,
     service: publicService,
     whenReady: () => readyPromise,
   }

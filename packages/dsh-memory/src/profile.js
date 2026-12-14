@@ -200,7 +200,7 @@ export function planProfileMutation(currentRaw, mutation, { maxTokens = 2000, al
   return { ok: false, reason: `UNSUPPORTED_OP:${op}` }
 }
 
-function serializeRetiredEntry(entry) {
+export function serializeRetiredEntry(entry) {
   return {
     id: entry.id,
     section: entry.section,

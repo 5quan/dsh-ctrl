@@ -263,8 +263,8 @@ test('snapshotRefreshIdleMinutes refreshes only when BOTH idle threshold exceede
   assert.equal(snapRefreshed.includes('盘中新增条目 B'), true)
   assert.equal(rt.contextApi.getSnapshotMeta('s-fp', '2026-11-26')?.refreshCount, 1)
 
-  // Verify USAGE_GUIDANCE contains tools.profile=full hint for compact mode
-  assert.equal(snapRefreshed.includes('tools.profile'), true)
+  // Verify USAGE_GUIDANCE mentions memory_rollback in compact mode
+  assert.equal(snapRefreshed.includes('memory_rollback'), true)
 })
 
 test('context persists sliding lastSeenAt across restarts and uses PROFILE-specific overflow notice', async (t) => {
@@ -381,8 +381,8 @@ test('SQLite v3->v4 migration, local Float32Array vector BLOB + RRF hybrid searc
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   })
 
-  // 1. Verify v3 -> v6 schema migration & rollover_state + buffer_items columns
-  assert.equal(rt.store.db.prepare('PRAGMA user_version').get().user_version, 6)
+  // 1. Verify v3 -> v7 schema migration & rollover_state + buffer_items columns
+  assert.equal(rt.store.db.prepare('PRAGMA user_version').get().user_version, 7)
   const cols = rt.store.db.prepare("PRAGMA table_info('session_state')").all().map(c => c.name)
   assert.equal(cols.includes('scene_mode'), true)
   const rolloverCols = rt.store.db.prepare("PRAGMA table_info('rollover_state')").all().map(c => c.name)
@@ -409,7 +409,7 @@ test('SQLite v3->v4 migration, local Float32Array vector BLOB + RRF hybrid searc
   const subCtx = { agent: { id: 'sub-1', session: { header: { origin: 'subagent' } } } }
   assert.equal(harness.toolOptions.get('memory_dream_now').when(mainCtx), true)
   assert.equal(harness.toolOptions.get('memory_digest_now').when(mainCtx), true)
-  assert.equal(harness.toolOptions.get('memory_rollback').when(mainCtx), false)
+  assert.equal(harness.toolOptions.get('memory_rollback').when(mainCtx), true)
   assert.equal(harness.toolOptions.get('memory_search').when(mainCtx), true)
   // PROFILE is empty initially -> onboarding visible; once populated -> hidden
   assert.equal(harness.toolOptions.get('memory_onboarding').when(mainCtx), true)
@@ -418,10 +418,12 @@ test('SQLite v3->v4 migration, local Float32Array vector BLOB + RRF hybrid searc
   // Subagent only exposes read-only tools
   assert.equal(harness.toolOptions.get('memory_search').when(subCtx), true)
   assert.equal(harness.toolOptions.get('memory_buffer_add').when(subCtx), false)
-  // Flip tools.profile -> 'full' via volatile update exposes admin tools (including memory_rollback)
+  assert.equal(harness.toolOptions.get('memory_rollback').when(subCtx), false)
+  // Flip tools.profile -> 'full' via volatile update exposes all tools (including onboarding even when PROFILE is populated)
   updateVolatile(harness.schemaCfg.tools.profile, createVolatile('full'))
   assert.equal(harness.toolOptions.get('memory_dream_now').when(mainCtx), true)
   assert.equal(harness.toolOptions.get('memory_rollback').when(mainCtx), true)
+  assert.equal(harness.toolOptions.get('memory_onboarding').when(mainCtx), true)
 
   // 4. RRF merge + default vector off vs hot-enabled vector search
   await lessonApi.upsertLesson(dir, {
