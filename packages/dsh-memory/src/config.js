@@ -55,7 +55,7 @@ export const Config = z.object({
   }).description('每日记忆晨报'),
   tools: z.object({
     profile: z.union([
-      z.const('compact').description('精简模式（主会话隐藏低频运维工具，降低工具面冗余）'),
+      z.const('compact').description('精简模式（主会话在冷启动完成后自动隐藏引导工具，降低工具面冗余）'),
       z.const('full').description('完整模式（全部 15 个工具始终暴露）'),
     ]).default('compact').volatile().description('主会话工具面暴露档位'),
   }).description('记忆工具暴露面治理'),

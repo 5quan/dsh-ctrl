@@ -79,9 +79,7 @@ function formatContextWindowLines(ctxRes, { maxCharsPerMessage = 800, maxTotalCh
     .filter(Boolean)
 }
 
-const COMPACT_HIDDEN_ADMIN_TOOLS = new Set([
-  'memory_rollback',
-])
+const COMPACT_HIDDEN_ADMIN_TOOLS = new Set([])
 
 export function createToolsApi({
   ctx,
