@@ -2181,6 +2181,9 @@ function teamActions({ call: call2, after, partFor, roster, ui: ui2, live, cards
     ctrlTicketUsage: (ticketId) => call2("ctrl-ticket-usage", { ...ticketId ? { ticketId } : {}, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     ctrlModelsGet: () => call2("ctrl-models-get"),
     ctrlModelsSet: (payload) => call2("ctrl-models-set", payload),
+    ctrlAttentionGet: () => call2("ctrl-attention-get"),
+    ctrlAttentionSet: (payload) => after(call2("ctrl-attention-set", payload)),
+    ctrlAttentionAck: (payload) => after(call2("ctrl-attention-ack", payload)),
     openConnectors: () => {
       ui2.set((state) => ({ ...state, settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
     },
@@ -15024,10 +15027,36 @@ function CtrlInboxDialog({ roster, actions, leaving = false }) {
       setBusyId("");
     }
   };
+  const ackNotice = async (payload) => {
+    setBusyId(payload?.id ?? "__all__");
+    setError("");
+    try {
+      await actions.ctrlAttentionAck(payload);
+      await reload();
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)));
+    } finally {
+      setBusyId("");
+    }
+  };
+  const toggleQuietHours = async (enabled) => {
+    setBusyId("__quiet__");
+    setError("");
+    try {
+      await actions.ctrlAttentionSet({ quietHoursEnabled: enabled });
+      await reload();
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)));
+    } finally {
+      setBusyId("");
+    }
+  };
   const approvals = data?.approvals ?? [];
   const tickets = data?.tickets ?? [];
   const memoryPending = data?.memoryPending ?? [];
   const decisionCards = data?.decisionCards ?? [];
+  const notices = data?.notices ?? [];
+  const attention = data?.attention ?? null;
   const total = data?.total ?? 0;
   return (0, import_react33.createElement)(
     "div",
@@ -15049,6 +15078,26 @@ function CtrlInboxDialog({ roster, actions, leaving = false }) {
         "div",
         { className: "bt-ctrl-body" },
         error ? (0, import_react33.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
+        data !== null && attention ? (0, import_react33.createElement)(
+          "div",
+          { className: "bt-ctrl-att-bar" },
+          (0, import_react33.createElement)(
+            "div",
+            { className: "bt-ctrl-tags" },
+            (0, import_react33.createElement)("span", {
+              className: "bt-ctrl-tag",
+              "data-tone": attention.quietNow ? "warn" : attention.prefs?.quietHoursEnabled ? "accent" : void 0
+            }, attention.quietNow ? ct("勿扰生效中", "Quiet active") : attention.prefs?.quietHoursEnabled ? ct("勿扰已开启", "Quiet armed") : ct("勿扰已关闭", "Quiet off")),
+            (0, import_react33.createElement)("span", { className: "bt-ctrl-note" }, `${attention.prefs?.quietStart ?? "23:00"}–${attention.prefs?.quietEnd ?? "08:00"}`),
+            attention.silentPendingCount > 0 ? (0, import_react33.createElement)("span", { className: "bt-ctrl-tag" }, ct("次日晨报待汇总 {n} 条", "{n} queued for briefing", { n: attention.silentPendingCount })) : null
+          ),
+          typeof actions.ctrlAttentionSet === "function" ? (0, import_react33.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: busyId === "__quiet__",
+            onClick: () => void toggleQuietHours(!(attention.prefs?.quietHoursEnabled === true))
+          }, attention.prefs?.quietHoursEnabled ? ct("关闭勿扰", "Disable quiet") : ct("开启勿扰", "Enable quiet")) : null
+        ) : null,
         data === null ? (0, import_react33.createElement)("div", { className: "bt-ctrl-empty" }, ct("正在汇总待办事项…", "Loading pending items…")) : total === 0 ? (0, import_react33.createElement)("div", { className: "bt-ctrl-empty" }, ct("当前没有待审批操作、到期工单或待确认记忆。", "Everything is caught up.")) : (0, import_react33.createElement)(
           import_react33.Fragment,
           null,
@@ -15178,9 +15227,178 @@ function CtrlInboxDialog({ roster, actions, leaving = false }) {
               ),
               (0, import_react33.createElement)("div", { className: "bt-ctrl-meta" }, item.content)
             ))
+          ) : null,
+          notices.length > 0 ? (0, import_react33.createElement)(
+            "section",
+            { className: "bt-ctrl-list" },
+            (0, import_react33.createElement)(
+              "div",
+              { className: "bt-ctrl-section-head" },
+              (0, import_react33.createElement)("h3", null, ct("后台动态 ({n})", "Background updates ({n})", { n: notices.length })),
+              typeof actions.ctrlAttentionAck === "function" ? (0, import_react33.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busyId === "__all__", onClick: () => void ackNotice({ all: true }) }, ct("全部已读", "Mark all read")) : null
+            ),
+            notices.map((notice) => (0, import_react33.createElement)(
+              "div",
+              { key: notice.id, className: "bt-ctrl-card" },
+              (0, import_react33.createElement)(
+                "div",
+                { className: "bt-ctrl-card-head" },
+                (0, import_react33.createElement)(
+                  "div",
+                  { className: "bt-ctrl-pane", style: { gap: "4px" } },
+                  (0, import_react33.createElement)(
+                    "div",
+                    { className: "bt-ctrl-tags" },
+                    (0, import_react33.createElement)("span", { className: "bt-ctrl-tag" }, `${notice.source || "ctrl"} · ${notice.reason || "normal"}`),
+                    notice.occurrences > 1 ? (0, import_react33.createElement)("span", { className: "bt-ctrl-note" }, `x${notice.occurrences}`) : null
+                  ),
+                  (0, import_react33.createElement)("div", { className: "bt-ctrl-card-title" }, notice.title)
+                ),
+                (0, import_react33.createElement)("button", {
+                  type: "button",
+                  className: "bt-soft bt-soft-sm",
+                  disabled: busyId === notice.id || busyId === "__all__",
+                  onClick: () => void ackNotice({ id: notice.id })
+                }, ct("已读", "Dismiss"))
+              ),
+              notice.summary ? (0, import_react33.createElement)("div", { className: "bt-ctrl-meta" }, notice.summary) : null
+            ))
           ) : null
         )
       )
+    )
+  );
+}
+function CtrlAttentionSection({ actions, run: run2, Section: Section2, Row: Row4, Switch: Switch2 }) {
+  const [form, setForm] = (0, import_react33.useState)(null);
+  const [status, setStatus] = (0, import_react33.useState)({ quietNow: false, silentPendingCount: 0 });
+  const [saving, setSaving] = (0, import_react33.useState)(false);
+  const [saved, setSaved] = (0, import_react33.useState)(false);
+  const enabled = typeof actions?.ctrlAttentionGet === "function" && typeof actions?.ctrlAttentionSet === "function";
+  (0, import_react33.useEffect)(() => {
+    if (!enabled) return;
+    let alive = true;
+    void Promise.resolve(actions.ctrlAttentionGet()).then((res) => {
+      if (!alive || !res?.prefs) return;
+      setForm({
+        quietHoursEnabled: res.prefs.quietHoursEnabled === true,
+        quietStart: res.prefs.quietStart ?? "23:00",
+        quietEnd: res.prefs.quietEnd ?? "08:00",
+        cooldownMinutes: Number.isInteger(res.prefs.cooldownMinutes) ? res.prefs.cooldownMinutes : 30
+      });
+      setStatus({
+        quietNow: res.quietNow === true,
+        silentPendingCount: Number(res.silentPendingCount) || 0
+      });
+    }).catch(() => {
+    });
+    return () => {
+      alive = false;
+    };
+  }, [enabled]);
+  if (!enabled || form === null) return null;
+  const savePrefs = async (nextPayload = form) => {
+    if (saving) return;
+    setSaving(true);
+    setSaved(false);
+    try {
+      const ok = await run2(
+        Promise.resolve(actions.ctrlAttentionSet(nextPayload)).then((res) => {
+          if (res?.prefs) {
+            setForm({
+              quietHoursEnabled: res.prefs.quietHoursEnabled === true,
+              quietStart: res.prefs.quietStart ?? "23:00",
+              quietEnd: res.prefs.quietEnd ?? "08:00",
+              cooldownMinutes: Number.isInteger(res.prefs.cooldownMinutes) ? res.prefs.cooldownMinutes : 30
+            });
+            setStatus((prev) => ({ ...prev, quietNow: res.quietNow === true }));
+          }
+          setSaved(true);
+        }).catch((failure) => {
+          throw new Error(hostText(failure?.message ?? String(failure)));
+        })
+      );
+      if (!ok) setSaved(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (0, import_react33.createElement)(
+    Section2,
+    { title: ct("注意力管家与勿扰时段", "Attention manager & quiet hours") },
+    (0, import_react33.createElement)(Row4, {
+      label: ct("启用勿扰时段", "Enable quiet hours"),
+      hint: ct("开启后，非紧急事件在勿扰窗口内自动静默并汇入次日晨报（阻塞审批、失败与临近死线仍会穿透）。", "Defers non-urgent updates into the morning briefing during quiet hours; blocking approvals, failures, and imminent deadlines still break through.")
+    }, Switch2 ? (0, import_react33.createElement)(Switch2, {
+      label: ct("启用勿扰时段", "Enable quiet hours"),
+      on: form.quietHoursEnabled,
+      onChange: (value) => {
+        const next = { ...form, quietHoursEnabled: value };
+        setForm(next);
+        void savePrefs({ quietHoursEnabled: value });
+      }
+    }) : null),
+    (0, import_react33.createElement)(Row4, {
+      label: ct("勿扰起止时间", "Quiet hours window"),
+      hint: ct("支持跨夜时段（例如 23:00 至 08:00）。", "Supports overnight wrap (for example 23:00 to 08:00).")
+    }, (0, import_react33.createElement)(
+      "div",
+      { className: "bt-ctrl-att-times" },
+      (0, import_react33.createElement)("input", {
+        type: "time",
+        className: "bt-input bt-ctrl-att-time",
+        "aria-label": ct("勿扰开始时间", "Quiet start time"),
+        disabled: saving,
+        value: form.quietStart,
+        onChange: (event) => {
+          setSaved(false);
+          setForm((prev) => ({ ...prev, quietStart: event.target.value }));
+        }
+      }),
+      (0, import_react33.createElement)("span", { className: "bt-ctrl-note" }, "–"),
+      (0, import_react33.createElement)("input", {
+        type: "time",
+        className: "bt-input bt-ctrl-att-time",
+        "aria-label": ct("勿扰结束时间", "Quiet end time"),
+        disabled: saving,
+        value: form.quietEnd,
+        onChange: (event) => {
+          setSaved(false);
+          setForm((prev) => ({ ...prev, quietEnd: event.target.value }));
+        }
+      })
+    )),
+    (0, import_react33.createElement)(Row4, {
+      label: ct("防刷屏冷却（分钟）", "Anti-spam cooldown (minutes)"),
+      hint: ct("同一工单或同一外部事件在冷却窗口内合并去重（0 表示不节流）。", "Merges repeat alerts for the same ticket or event within this window (0 disables).")
+    }, (0, import_react33.createElement)("input", {
+      type: "number",
+      min: 0,
+      max: 1440,
+      step: 5,
+      className: "bt-input bt-ctrl-att-num",
+      "aria-label": ct("防刷屏冷却分钟数", "Cooldown minutes"),
+      disabled: saving,
+      value: String(form.cooldownMinutes),
+      onChange: (event) => {
+        setSaved(false);
+        const n = Number(event.target.value);
+        setForm((prev) => ({ ...prev, cooldownMinutes: Number.isFinite(n) ? Math.max(0, Math.min(1440, Math.trunc(n))) : 0 }));
+      }
+    })),
+    (0, import_react33.createElement)(
+      "div",
+      { className: "bt-set-row bt-ctrl-models-footer" },
+      (0, import_react33.createElement)("span", { className: "bt-ctrl-note" }, saved ? (0, import_react33.createElement)("span", { className: "bt-ctrl-ok" }, ct("已保存并热生效", "Saved & active")) : ct("{state} · 次日晨报待汇总 {n} 条", "{state} · {n} queued for briefing", {
+        state: status.quietNow ? ct("当前处于勿扰时段", "Quiet hours active now") : ct("当前正常推送", "Normal routing active"),
+        n: status.silentPendingCount
+      })),
+      (0, import_react33.createElement)("button", {
+        type: "button",
+        className: "bt-ctrl-btn-primary",
+        disabled: saving,
+        onClick: () => void savePrefs(form)
+      }, saving ? ct("保存中…", "Saving…") : ct("保存注意力设置", "Save attention"))
     )
   );
 }
@@ -22940,7 +23158,10 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
             PageBoundary,
             null,
             shown === "computer" ? (0, import_react51.createElement)(ComputerPage, { roster, actions, run: run2, Section: SetSection, Row: SetRow, Switch }) : null,
-            shown === "general" ? (0, import_react51.createElement)(GeneralPage, { roster, actions, run: run2, dsh }) : null,
+            shown === "general" ? [
+              (0, import_react51.createElement)(GeneralPage, { key: "general", roster, actions, run: run2, dsh }),
+              (0, import_react51.createElement)(CtrlAttentionSection, { key: "ctrl-attention", actions, run: run2, Section: SetSection, Row: SetRow, Switch })
+            ] : null,
             shown === "models" && !advanced ? [
               (0, import_react51.createElement)(ProvidersPage, { key: "providers", actions, run: run2, Section: SetSection, advanced: hasSection(dsh, "models") ? () => actions.openSettings("models", "advanced") : null }),
               (0, import_react51.createElement)(CtrlModelsSection, { key: "ctrl-models", actions, run: run2, Section: SetSection, Row: SetRow })
@@ -29731,6 +29952,10 @@ var CTRL_CSS = `
 .bt-ctrl-models-dir-row{align-items:flex-start}
 .bt-ctrl-models-note{margin-top:6px;width:100%;font-size:12px}
 .bt-ctrl-models-footer{justify-content:space-between}
+.bt-ctrl-att-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-bg-2,var(--bt-card));flex-wrap:wrap}
+.bt-ctrl-att-times{display:inline-flex;align-items:center;gap:6px}
+.bt-ctrl-att-time{width:104px}
+.bt-ctrl-att-num{width:96px}
 `;
 
 // src/client/approval-notices.js

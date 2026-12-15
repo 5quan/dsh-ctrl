@@ -106,12 +106,25 @@ function extractMemorySections(memory) {
   return ''
 }
 
-function formatUnifiedMarkdown({ date, memory, tickets }) {
+function formatAttentionBriefingLines(attentionItems) {
+  if (!Array.isArray(attentionItems) || attentionItems.length === 0) return ''
+  const lines = ['### 静默归档动态（注意力管家）']
+  for (const item of attentionItems) {
+    const countSuffix = item.occurrences > 1 ? ` (x${item.occurrences})` : ''
+    const summaryPart = item.summary ? ` — ${item.summary}` : ''
+    lines.push(`- [${item.source}/${item.reason}] ${item.title}${summaryPart}${countSuffix}`)
+  }
+  return lines.join('\n')
+}
+
+function formatUnifiedMarkdown({ date, memory, tickets, attentionItems }) {
   const parts = [`# ${date} 每日综合晨报`]
   const memoryBody = extractMemorySections(memory)
   if (memoryBody) parts.push(memoryBody)
   const ticketsBody = formatTicketBriefingLines(tickets)
   if (ticketsBody) parts.push(ticketsBody)
+  const attentionBody = formatAttentionBriefingLines(attentionItems)
+  if (attentionBody) parts.push(attentionBody)
   return parts.join('\n\n')
 }
 
@@ -164,9 +177,11 @@ export function install(rt) {
     }) ?? null
     const memory = stripAutoMilestoneNotes(rawMemory)
     const tickets = collectTicketBriefing(botId, todayDate, now)
-    const alreadyDelivered = isDeliveredLocally(scope, todayDate) || (Boolean(memory?.alreadyDelivered) && !tickets.hasAttention)
-    const hasContent = Boolean(memory?.hasContent || tickets.hasAttention)
-    const markdown = formatUnifiedMarkdown({ date: todayDate, memory, tickets })
+    const attentionItems = rt.attentionManager?.listBriefingItems?.({ botId }) ?? []
+    const alreadyDelivered = isDeliveredLocally(scope, todayDate)
+      || (Boolean(memory?.alreadyDelivered) && !tickets.hasAttention && attentionItems.length === 0)
+    const hasContent = Boolean(memory?.hasContent || tickets.hasAttention || attentionItems.length > 0)
+    const markdown = formatUnifiedMarkdown({ date: todayDate, memory, tickets, attentionItems })
     return {
       date: todayDate,
       scope,
@@ -174,6 +189,7 @@ export function install(rt) {
       alreadyDelivered,
       memory,
       tickets,
+      attentionItems,
       markdown,
     }
   }
@@ -196,6 +212,7 @@ export function install(rt) {
       }
     }
     rt.memoryBridge?.markBriefingDelivered?.({ date: todayDate, scope, sessionId })
+    rt.attentionManager?.markBriefingDelivered?.({ date: todayDate, now })
     return { ok: true, date: todayDate, scope, deliveredAt: now }
   }
 
