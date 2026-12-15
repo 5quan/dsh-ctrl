@@ -87,4 +87,8 @@ export const CTRL_CSS = `
 .bt-ctrl-models-dir-row{align-items:flex-start}
 .bt-ctrl-models-note{margin-top:6px;width:100%;font-size:12px}
 .bt-ctrl-models-footer{justify-content:space-between}
+.bt-ctrl-att-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-bg-2,var(--bt-card));flex-wrap:wrap}
+.bt-ctrl-att-times{display:inline-flex;align-items:center;gap:6px}
+.bt-ctrl-att-time{width:104px}
+.bt-ctrl-att-num{width:96px}
 `

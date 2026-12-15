@@ -115,15 +115,21 @@ export function install(rt) {
     const decisions = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
       ? rt.decisionCards.list({ status: 'pending' })
       : []
+    const hasAttention = typeof rt.attentionManager?.summary === 'function'
+    const notices = hasAttention && Array.isArray(rt.attentionManager.listUnreadNotices?.())
+      ? rt.attentionManager.listUnreadNotices()
+      : []
     const counts = {
       approvals: approvals.length,
       tickets: tickets.length,
       memory: buffer.totalPending,
       decisions: decisions.length,
+      ...(hasAttention ? { notices: notices.length } : {}),
     }
     return {
-      total: counts.approvals + counts.tickets + counts.memory + counts.decisions,
+      total: counts.approvals + counts.tickets + counts.memory + counts.decisions + (counts.notices ?? 0),
       counts,
+      ...(hasAttention ? { attention: rt.attentionManager.summary() } : {}),
     }
   }
 
@@ -272,19 +278,32 @@ export function install(rt) {
     const decisionCards = Array.isArray(rt.decisionCards?.list?.({ status: 'pending' }))
       ? rt.decisionCards.list({ status: 'pending' })
       : []
+    const hasAttention = typeof rt.attentionManager?.snapshot === 'function'
+    const attentionSnapshot = hasAttention ? rt.attentionManager.snapshot() : null
+    const notices = Array.isArray(attentionSnapshot?.unreadNotices) ? attentionSnapshot.unreadNotices : []
     const counts = {
       approvals: approvals.length,
       tickets: tickets.length,
       memory: buffer.totalPending,
       decisions: decisionCards.length,
+      ...(hasAttention ? { notices: notices.length } : {}),
     }
     return {
-      total: counts.approvals + counts.tickets + counts.memory + counts.decisions,
+      total: counts.approvals + counts.tickets + counts.memory + counts.decisions + (counts.notices ?? 0),
       counts,
       approvals,
       tickets,
       decisionCards,
       memoryPending: buffer.pending,
+      ...(hasAttention ? {
+        notices,
+        attention: {
+          prefs: attentionSnapshot.prefs,
+          quietNow: attentionSnapshot.quietNow,
+          unreadNoticesCount: notices.length,
+          silentPendingCount: attentionSnapshot.silentPendingCount,
+        },
+      } : {}),
       generatedAt: Date.now(),
     }
   }
@@ -547,16 +566,22 @@ export function install(rt) {
       }
     }
 
+    const hasAttention = typeof rt.attentionManager?.summary === 'function'
+    const notices = hasAttention && Array.isArray(rt.attentionManager.listUnreadNotices?.({ }))
+      ? rt.attentionManager.listUnreadNotices()
+      : []
     const counts = {
       approvals: rawApprovals.length,
       tickets: attentionTickets.length,
       memory: buffer.totalPending,
       decisions: decisions.length,
+      ...(hasAttention ? { notices: notices.length } : {}),
     }
     return {
       ctrlInbox: {
-        total: counts.approvals + counts.tickets + counts.memory + counts.decisions,
+        total: counts.approvals + counts.tickets + counts.memory + counts.decisions + (counts.notices ?? 0),
         counts,
+        ...(hasAttention ? { attention: rt.attentionManager.summary({ now }) } : {}),
       },
       ctrlWorkflows: buildWorkflowsSummaryPayload(workflows, approvals, buffer.pending, decisions),
     }
@@ -637,6 +662,28 @@ export function install(rt) {
           config: saved,
           directions: rt.ctrlModels.directions,
         }
+      }
+      case 'attention-get': {
+        if (!rt.attentionManager?.snapshot) {
+          throw notFound('attentionManager service is not available.')
+        }
+        return rt.attentionManager.snapshot()
+      }
+      case 'attention-set': {
+        if (!rt.attentionManager?.setPrefs) {
+          throw notFound('attentionManager service is not available.')
+        }
+        const updated = await rt.attentionManager.setPrefs(body)
+        return { ok: true, ...updated }
+      }
+      case 'attention-ack': {
+        if (!rt.attentionManager?.ackNotices) {
+          throw notFound('attentionManager service is not available.')
+        }
+        return rt.attentionManager.ackNotices({
+          id: typeof body.id === 'string' ? body.id.trim() : '',
+          all: body.all === true,
+        })
       }
       default:
         throw notFound(`Unknown endpoint ctrl-${name}`)

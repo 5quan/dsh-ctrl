@@ -543,17 +543,44 @@ export function createEventRouter(rt, overrides = {}) {
     if (notifyChiefOnUnmatched) {
       const targetBotId = event.targetBotId ?? rt.state?.mainBotIds?.[0]
       if (targetBotId && typeof rt.deliver === 'function' && rt.botOf?.(targetBotId)) {
-        try {
-          await rt.deliver({
-            toId: targetBotId,
-            fromName: 'Event Router (Mail)',
-            role: 'mail',
-            text: buildChiefMailNotice(event),
-            recordExchange: false,
-          })
+        const deliverEvent = async () => {
+          try {
+            await rt.deliver({
+              toId: targetBotId,
+              fromName: 'Event Router (Mail)',
+              role: 'mail',
+              text: buildChiefMailNotice(event),
+              recordExchange: false,
+            })
+            return true
+          } catch (error) {
+            rt.warn?.('ds-bot: forwarding unmatched mail event to %s failed: %s', targetBotId, error?.message ?? error)
+            return false
+          }
+        }
+
+        if (typeof rt.attentionManager?.route === 'function') {
+          const routed = await rt.attentionManager.route({
+            source: 'event_router',
+            kind: 'inbound_event',
+            botId: targetBotId,
+            title: event.subject || `Inbound ${event.source}`,
+            summary: buildChiefMailNotice(event).slice(0, 240),
+            eventKey: `event:${event.source}:${fingerprint || event.sender || 'unknown'}`,
+            urgent: event.urgent === true,
+            wakeChiefInChat: true,
+          }, { now, deliver: deliverEvent })
+          return {
+            handled: true,
+            action: routed.delivered ? 'forwarded_chief' : 'queued_attention',
+            targetBotId,
+            fingerprint,
+            tier: routed.tier,
+          }
+        }
+
+        if (await deliverEvent()) {
           return { handled: true, action: 'forwarded_chief', targetBotId, fingerprint }
-        } catch (error) {
-          rt.warn?.('ds-bot: forwarding unmatched mail event to %s failed: %s', targetBotId, error?.message ?? error)
         }
       }
     }

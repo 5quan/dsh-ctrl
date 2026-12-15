@@ -784,36 +784,72 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       ?? rt.state?.mainBotIds?.[0]
     if (!targetBotId) return false
 
-    if (typeof rt.deliver === 'function' && rt.botOf?.(targetBotId)) {
-      try {
-        await rt.deliver({
-          toId: targetBotId,
-          fromName: `Worker (${ticket.id})`,
-          text,
-          role: 'worker_report',
-          recordExchange: false,
-        })
-        return true
-      } catch (error) {
-        rt.warn?.('ds-bot: rt.deliver chief wakeup for %s failed: %s', ticket.id, error?.message ?? error)
+    const deliverDirectly = async () => {
+      if (typeof rt.deliver === 'function' && rt.botOf?.(targetBotId)) {
+        try {
+          await rt.deliver({
+            toId: targetBotId,
+            fromName: `Worker (${ticket.id})`,
+            text,
+            role: 'worker_report',
+            recordExchange: false,
+          })
+          return true
+        } catch (error) {
+          rt.warn?.('ds-bot: rt.deliver chief wakeup for %s failed: %s', ticket.id, error?.message ?? error)
+        }
       }
+
+      const chatSessionId = rt.chatOf?.(targetBotId) ?? targetBotId
+      const chiefAgent = await resolveWorkerAgent(chatSessionId)
+      if (!chiefAgent || typeof chiefAgent.followup !== 'function') return false
+      chiefAgent.followup(createUserMessage({
+        content: [{ type: 'text', text: `[Message from Worker (${ticket.id})]\n${text}` }],
+        source: {
+          kind: 'bot',
+          form: 'relay',
+          role: 'worker_report',
+          senderName: `Worker (${ticket.id})`,
+          ticketId: ticket.id,
+          ...metadata,
+        },
+      }))
+      return true
     }
 
-    const chatSessionId = rt.chatOf?.(targetBotId) ?? targetBotId
-    const chiefAgent = await resolveWorkerAgent(chatSessionId)
-    if (!chiefAgent || typeof chiefAgent.followup !== 'function') return false
-    chiefAgent.followup(createUserMessage({
-      content: [{ type: 'text', text: `[Message from Worker (${ticket.id})]\n${text}` }],
-      source: {
-        kind: 'bot',
-        form: 'relay',
-        role: 'worker_report',
-        senderName: `Worker (${ticket.id})`,
-        ticketId: ticket.id,
-        ...metadata,
-      },
-    }))
-    return true
+    if (typeof rt.attentionManager?.route === 'function') {
+      const status = String(metadata.status ?? ticket?.status ?? '').trim()
+      const decisionCardId = String(metadata.decisionCardId ?? '').trim()
+      const approvalId = String(metadata.approvalId ?? '').trim()
+      const isApproval = Boolean(approvalId) || status === 'approval_requested'
+      const kind = isApproval ? 'approval' : (decisionCardId ? 'decision_card' : (status || 'worker_report'))
+      const representedBy = decisionCardId
+        ? 'decision_card'
+        : ((status === 'review' || status === 'waiting_user') ? 'ticket' : '')
+      const eventKey = approvalId
+        ? `approval:${approvalId}`
+        : `worker:${ticket?.id ?? 'unknown'}:${decisionCardId ? 'card' : (status || 'update')}`
+      const routed = await rt.attentionManager.route({
+        source: 'worker',
+        kind,
+        status,
+        ticketId: ticket?.id ?? '',
+        botId: targetBotId,
+        approvalId,
+        title: ticket?.title ?? '',
+        summary: String(text ?? '').split('\n')[0].slice(0, 240),
+        eventKey,
+        circuitBreak: metadata.circuitBreak === true,
+        decisionCardId,
+        triggerKind: String(metadata.triggerKind ?? '').trim(),
+        priority: String(ticket?.priority ?? '').trim(),
+        representedBy,
+        wakeChiefInChat: !decisionCardId && (status === 'review' || status === 'done'),
+      }, { deliver: deliverDirectly })
+      return routed.delivered || routed.tier !== 'urgent'
+    }
+
+    return await deliverDirectly()
   }
 
   async function waitForWorkerIdle(workerAgent) {
@@ -1463,7 +1499,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
           ...(card?.options?.length ? [`Options: ${card.options.map(o => `[${o.label}]`).join(' | ')}`] : []),
           ...(finalArtifacts.length > 0 ? [`Artifacts: ${finalArtifacts.join(', ')}`] : []),
         ].join('\n\n'),
-        { assignmentId: assignment.id, status: 'waiting_user', decisionCardId: card?.id ?? '' },
+        { assignmentId: assignment.id, status: 'waiting_user', triggerKind: effect.payload?.triggerKind ?? '', decisionCardId: card?.id ?? '' },
       )
       return
     }
@@ -1513,7 +1549,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
           ...(finalArtifacts.length > 0 ? [`Artifacts: ${finalArtifacts.join(', ')}`] : []),
           ...(retroSuffix ? [retroSuffix.trim()] : []),
         ].join('\n\n'),
-        { assignmentId: assignment.id, status: 'done' },
+        { assignmentId: assignment.id, status: 'done', triggerKind: effect.payload?.triggerKind ?? '' },
       )
       return
     }
@@ -1542,7 +1578,7 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
         ...(finalArtifacts.length > 0 ? [`Artifacts: ${finalArtifacts.join(', ')}`] : []),
         'Present a concise `show_view` confirmation card if user approval is needed, then close via `ticket_update`.',
       ].join('\n\n'),
-      { assignmentId: assignment.id, status: 'review' },
+      { assignmentId: assignment.id, status: 'review', triggerKind: effect.payload?.triggerKind ?? '' },
     )
   }
 

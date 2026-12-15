@@ -455,12 +455,50 @@ export function createDeadlineWatcher(rt, overrides = {}) {
       }
 
       for (const [recipientBotId, batch] of remindersByRecipient.entries()) {
-        const ok = await sendGroupedReminder(recipientBotId, batch)
-        if (!ok) {
-          skipped += batch.length
-          continue
+        let persistedBatch = []
+        if (typeof rt.attentionManager?.route === 'function') {
+          const urgentBatch = []
+          const quietBatch = []
+          for (const entry of batch) {
+            const { ticket, decision } = entry
+            const routed = await rt.attentionManager.route({
+              source: 'deadline',
+              kind: decision.kind,
+              ticketId: ticket.id,
+              botId: recipientBotId,
+              title: ticket.title,
+              summary: decision.summary,
+              deadline: decision.deadline ?? ticket.deadline ?? null,
+              eventKey: `deadline:${ticket.id}:${decision.kind}`,
+              representedBy: decision.kind === 'stalled' ? '' : 'ticket',
+            }, { now, deliver: async () => true })
+            if (routed.tier === 'urgent' && routed.delivered) {
+              urgentBatch.push(entry)
+            } else {
+              quietBatch.push(entry)
+            }
+          }
+          if (urgentBatch.length > 0) {
+            const ok = await sendGroupedReminder(recipientBotId, urgentBatch)
+            if (ok) {
+              persistedBatch = [...urgentBatch, ...quietBatch]
+            } else {
+              skipped += urgentBatch.length
+              persistedBatch = quietBatch
+            }
+          } else {
+            persistedBatch = quietBatch
+          }
+        } else {
+          const ok = await sendGroupedReminder(recipientBotId, batch)
+          if (!ok) {
+            skipped += batch.length
+            continue
+          }
+          persistedBatch = batch
         }
-        for (const { ticket, decision, state } of batch) {
+
+        for (const { ticket, decision, state } of persistedBatch) {
           const prevReminders = state.reminders ?? {}
           const record = decision.kind === 'stalled'
             ? { sentAt: now, status: decision.status, revision: decision.revision }
