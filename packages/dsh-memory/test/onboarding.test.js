@@ -41,6 +41,10 @@ function createOnboardingEnv(t, { maxProfileTokens = 2000, availableTools = [], 
         registeredTools.set(def.name, def)
         return () => registeredTools.delete(def.name)
       },
+      include(source) {
+        for (const def of source.getAll()) registeredTools.set(def.name, def)
+        return () => { for (const def of source.getAll()) registeredTools.delete(def.name) }
+      },
       get(name) {
         return toolSet.has(name) ? { name } : undefined
       },

@@ -303,6 +303,10 @@ test('entity/lesson write-through cache invalidates immediately on external edit
   root.provide('llm', { async* stream() { yield { type: 'finish', reason: { kind: 'stop' } } } })
   root.provide('tools', {
     register: (def) => { tools.set(def.name, def); return () => tools.delete(def.name) },
+    include: (source) => {
+      for (const def of source.getAll()) tools.set(def.name, def)
+      return () => { for (const def of source.getAll()) tools.delete(def.name) }
+    },
     get: name => tools.get(name),
   })
   root.provide('systemPrompt', { section: () => () => {} })

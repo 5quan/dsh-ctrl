@@ -28,6 +28,10 @@ function createHistoryCtx(handler) {
         registered.set(def.name, def)
         return () => registered.delete(def.name)
       },
+      include(source) {
+        for (const def of source.getAll()) registered.set(def.name, def)
+        return () => { for (const def of source.getAll()) registered.delete(def.name) }
+      },
     },
     get(name) {
       if (name === 'agentDefaultModel') {

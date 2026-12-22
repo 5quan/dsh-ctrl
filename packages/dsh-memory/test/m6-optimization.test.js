@@ -23,7 +23,7 @@ import * as journalApi from '../src/journal.js'
 function setupTestHarness({ dir, rawConfig = {}, clock, llmImpl }) {
   const root = new Context()
   const tools = new Map()
-  const toolOptions = new Map()
+  const includedSources = []
 
   root.provide('llm', llmImpl ?? {
     async* stream() {
@@ -35,15 +35,32 @@ function setupTestHarness({ dir, rawConfig = {}, clock, llmImpl }) {
     },
   })
   root.provide('tools', {
-    register: (def, options) => {
+    register: (def) => {
       tools.set(def.name, def)
-      toolOptions.set(def.name, options)
+      return () => tools.delete(def.name)
+    },
+    include: (source) => {
+      includedSources.push(source)
+      for (const def of source.getAll()) tools.set(def.name, def)
       return () => {
-        tools.delete(def.name)
-        toolOptions.delete(def.name)
+        const idx = includedSources.indexOf(source)
+        if (idx >= 0) includedSources.splice(idx, 1)
+        for (const def of source.getAll()) tools.delete(def.name)
       }
     },
-    get: name => tools.get(name),
+    get: (name, scope) => {
+      for (const source of includedSources) {
+        const def = source.get(name, scope)
+        if (def) return def
+      }
+      return tools.get(name)
+    },
+    getAll: (scope) => {
+      if (includedSources.length > 0) {
+        return includedSources.flatMap(source => source.getAll(scope))
+      }
+      return [...tools.values()]
+    },
   })
   root.provide('systemPrompt', { section: () => () => {} })
   root.provide('sessions', { list: () => [], get: () => undefined })
@@ -64,7 +81,7 @@ function setupTestHarness({ dir, rawConfig = {}, clock, llmImpl }) {
     },
   }, {})
 
-  return { root, tools, toolOptions, schemaCfg, ready, getRuntime: () => rt }
+  return { root, tools, includedSources, schemaCfg, ready, getRuntime: () => rt }
 }
 
 test('condenseJournalForDream prioritizes lessons, decisions, and open questions over bulky narrative so tail sections never truncate', () => {
@@ -325,7 +342,7 @@ test('context persists sliding lastSeenAt across restarts and uses PROFILE-speci
   assert.equal(snapAfterIdle.includes('ENTRY_Z'), true)
 })
 
-test('SQLite v3->v4 migration, local Float32Array vector BLOB + RRF hybrid search, and compact tool activation when()', async (t) => {
+test('SQLite v3->v4 migration, local Float32Array vector BLOB + RRF hybrid search, and compact tool activation via include()', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-memory-vec-rrf-'))
   const dbPath = join(dir, 'archive.sqlite')
 
@@ -403,27 +420,38 @@ test('SQLite v3->v4 migration, local Float32Array vector BLOB + RRF hybrid searc
   assert.equal(decoded.length, 128)
   assert.equal(Math.abs(decoded[0] - vecA[0]) < 1e-6, true)
 
-  // 3. Tool activation profile 'compact' vs 'full' & subagent
+  // 3. Tool activation profile 'compact' vs 'full' & subagent via ToolSource (ctx.tools.include)
   assert.equal(rt.toolsApi.tools.length, 15)
-  const mainCtx = { agent: { id: 'main-1', session: { header: { origin: 'main' } } } }
-  const subCtx = { agent: { id: 'sub-1', session: { header: { origin: 'subagent' } } } }
-  assert.equal(harness.toolOptions.get('memory_dream_now').when(mainCtx), true)
-  assert.equal(harness.toolOptions.get('memory_digest_now').when(mainCtx), true)
-  assert.equal(harness.toolOptions.get('memory_rollback').when(mainCtx), true)
-  assert.equal(harness.toolOptions.get('memory_search').when(mainCtx), true)
+  assert.equal(harness.includedSources.length, 1)
+  const mainAgent = { id: 'main-1', session: { header: { origin: 'main' } } }
+  const subAgent = { id: 'sub-1', session: { header: { origin: 'subagent' } } }
+  const isVisible = (name, scope) => Boolean(harness.includedSources[0].get(name, scope))
+  assert.equal(harness.includedSources[0].getAll().length, 15)
+  assert.equal(isVisible('memory_dream_now', mainAgent), true)
+  assert.equal(isVisible('memory_digest_now', mainAgent), true)
+  assert.equal(isVisible('memory_rollback', mainAgent), true)
+  assert.equal(isVisible('memory_search', mainAgent), true)
   // PROFILE is empty initially -> onboarding visible; once populated -> hidden
-  assert.equal(harness.toolOptions.get('memory_onboarding').when(mainCtx), true)
+  assert.equal(isVisible('memory_onboarding', mainAgent), true)
   await profileApi.applyProfileMutation(dir, { op: 'add', section: '其他', content: '非空画像', added: '2026-11-26', source: 'manual' })
-  assert.equal(harness.toolOptions.get('memory_onboarding').when(mainCtx), false)
+  assert.equal(isVisible('memory_onboarding', mainAgent), false)
   // Subagent only exposes read-only tools
-  assert.equal(harness.toolOptions.get('memory_search').when(subCtx), true)
-  assert.equal(harness.toolOptions.get('memory_buffer_add').when(subCtx), false)
-  assert.equal(harness.toolOptions.get('memory_rollback').when(subCtx), false)
+  assert.equal(isVisible('memory_search', subAgent), true)
+  assert.equal(isVisible('memory_buffer_add', subAgent), false)
+  assert.equal(isVisible('memory_rollback', subAgent), false)
+  assert.equal(harness.includedSources[0].getAll(subAgent).every(t => [
+    'memory_search',
+    'memory_read_context',
+    'memory_journal_read',
+    'memory_history_browse',
+    'memory_entity_manage',
+    'memory_lesson_manage',
+  ].includes(t.name)), true)
   // Flip tools.profile -> 'full' via volatile update exposes all tools (including onboarding even when PROFILE is populated)
   updateVolatile(harness.schemaCfg.tools.profile, createVolatile('full'))
-  assert.equal(harness.toolOptions.get('memory_dream_now').when(mainCtx), true)
-  assert.equal(harness.toolOptions.get('memory_rollback').when(mainCtx), true)
-  assert.equal(harness.toolOptions.get('memory_onboarding').when(mainCtx), true)
+  assert.equal(isVisible('memory_dream_now', mainAgent), true)
+  assert.equal(isVisible('memory_rollback', mainAgent), true)
+  assert.equal(isVisible('memory_onboarding', mainAgent), true)
 
   // 4. RRF merge + default vector off vs hot-enabled vector search
   await lessonApi.upsertLesson(dir, {

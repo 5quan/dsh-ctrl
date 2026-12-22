@@ -198,6 +198,10 @@ test('morning briefing delivers once per day, summarizes yesterday highlights + 
         registeredTools.set(def.name, def)
         return () => registeredTools.delete(def.name)
       },
+      include(source) {
+        for (const def of source.getAll()) registeredTools.set(def.name, def)
+        return () => { for (const def of source.getAll()) registeredTools.delete(def.name) }
+      },
       get(name) {
         return name === 'ask_user_question' ? { name } : undefined
       },

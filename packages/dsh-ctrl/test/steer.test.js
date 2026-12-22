@@ -81,7 +81,7 @@ const start = async ({ services = {}, def = shellDef() } = {}) => {
   }
   const agentById = agentOf('dm-a')
   ctx.tools.register({ ...def })
-  ctx.tools.schemas = () => [{ name: 'pwsh' }, { name: 'bash' }, { name: 'ask_user_question' }]
+  ctx.tools.getAll = () => [{ name: 'pwsh' }, { name: 'bash' }, { name: 'ask_user_question' }]
   ctx.tools.get = (name) => (name === def.name ? def : undefined)
   Object.assign(ctx, {
     llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },

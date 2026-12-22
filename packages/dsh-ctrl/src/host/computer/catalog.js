@@ -17,7 +17,7 @@ const CUA_OBSERVE = new Set([
 const CUA_FOREGROUND = new Set(['activate', 'hover', 'requestPermission', 'openPermissionSettings'])
 const CUA_BACKGROUND = new Set([
   'click', 'scroll', 'drag', 'setValue', 'selectText', 'invoke', 'performAction',
-  'performSecondaryAction', 'typeText', 'paste', 'pressKey', 'sendKeyEvent', 'show', 'launchApp',
+  'performSecondaryAction', 'typeText', 'paste', 'pressKey', 'sendKeyEvent', 'show', 'launchApp', 'toggleMouse',
 ])
 
 // The Cua Driver provider serves one tool per method as `cua_driver_native__<name>`.
@@ -45,13 +45,18 @@ const DRIVER_BACKGROUND = new Set([
 // Classify one call. Returns undefined for a tool computer use does not own.
 // `args` is the parsed tool-call arguments object (cua: {method, params}).
 export function classify(name, args = {}) {
+  if (name === 'cua_run_code') {
+    return { provider: PROVIDERS.cua, kind: 'foreground', method: 'cua_run_code' }
+  }
   if (name === 'cua') {
     const method = typeof args?.method === 'string' ? args.method : ''
-    const kind = method === 'mouseMove'
-      ? (args?.params?.useSystemPointer === true ? 'foreground' : 'background')
-      : CUA_OBSERVE.has(method) ? 'observe'
-        : CUA_FOREGROUND.has(method) ? 'foreground'
-          : CUA_BACKGROUND.has(method) ? 'background' : 'foreground'
+    const kind = args?.params?.useSystemInput === true
+      ? 'foreground'
+      : method === 'mouseMove'
+        ? (args?.params?.useSystemPointer === true ? 'foreground' : 'background')
+        : CUA_OBSERVE.has(method) ? 'observe'
+          : CUA_FOREGROUND.has(method) ? 'foreground'
+            : CUA_BACKGROUND.has(method) ? 'background' : 'foreground'
     return { provider: PROVIDERS.cua, kind, method }
   }
   if (typeof name === 'string' && name.startsWith(DRIVER_PREFIX)) {

@@ -23202,6 +23202,7 @@ var import_react_dom7 = require("react-dom");
 var import_dsh_client_ui_primitives3 = require("@deepseek-ai/dsh-client-ui-primitives");
 var SETTINGS_CHILDREN = {
   "settings.launcher": { kind: "single", scope: "root" },
+  "settings.notice": { kind: "single", scope: "root" },
   "settings.trigger": { kind: "single", scope: "root" },
   "settings.header": { kind: "single", scope: "root" },
   "settings.action": { kind: "list", scope: "root" },
@@ -23209,7 +23210,13 @@ var SETTINGS_CHILDREN = {
   "settings.section": { kind: "list", scope: "root" },
   "settings.section.icon": { kind: "list", scope: "root", inline: true },
   "settings.onboarding": { kind: "list", scope: "root" },
-  "settings.general.item": { kind: "list", scope: "root" }
+  "settings.general.group": { kind: "list", scope: "root" },
+  "settings.general.item": { kind: "list", scope: "root" },
+  "settings.general.group.display.item": { kind: "list", scope: "root" },
+  "settings.general.group.interaction.item": { kind: "list", scope: "root" },
+  "settings.general.group.notifications.item": { kind: "list", scope: "root" },
+  "settings.general.group.data.item": { kind: "list", scope: "root" },
+  "settings.general.group.updates.item": { kind: "list", scope: "root" }
 };
 var SKIPPED_STEPS = /* @__PURE__ */ new Set(["welcome-notice"]);
 var DIALOG_EXIT_MS = 160;

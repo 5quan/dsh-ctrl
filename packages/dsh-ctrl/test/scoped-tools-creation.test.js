@@ -113,7 +113,7 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
   // ask_user_question is served, so the deny list is not empty in a Bot scope;
   // a Session's own registrations join its list and shadow globals of one name,
   // as DSH's scope view does.
-  ctx.tools.schemas = (agent) => {
+  ctx.tools.getAll = (agent) => {
     const view = new Map()
     for (const name of ['ask_user_question', 'show_view']) view.set(name, { name })
     for (const entry of scoped.filter(entry => entry.sessionId === agent?.id)) {

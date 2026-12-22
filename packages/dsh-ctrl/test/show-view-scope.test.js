@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 
 // Deep View registers show_view globally for plain sessions; ds-bot registers its
@@ -10,12 +12,15 @@ const tool = (description) => defineTool({
   name: 'show_view',
   description,
   parameters: { type: 'object', additionalProperties: true },
+  output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
   execute: async () => description,
 })
 
 const setup = async (t, run) => {
   const ctx = new Context()
+  await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolRegistryPlugin)
   t.after(async () => ctx.fiber.dispose())
   const plugin = { inject: ['tools'], apply: inner => run(inner.tools, inner) }
   await ctx.plugin(plugin)
@@ -31,11 +36,11 @@ test('a scoped show_view shadows the global one inside a Bot session', async t =
     scope.ctx.tools.register(tool('bot'))
 
     assert.equal(tools.get('show_view', bot)?.description, 'bot', 'Bot agent sees its own definition')
-    assert.equal(tools.schemas(bot).find(schema => schema.name === 'show_view')?.description, 'bot')
+    assert.equal(tools.getAll(bot).find(def => def.name === 'show_view')?.description, 'bot')
 
     const stranger = {}
     assert.equal(tools.get('show_view', stranger)?.description, 'global', 'other agents keep the global one')
-    assert.equal(tools.schemas(stranger).find(schema => schema.name === 'show_view')?.description, 'global')
+    assert.equal(tools.getAll(stranger).find(def => def.name === 'show_view')?.description, 'global')
     assert.equal(tools.get('show_view')?.description, 'global', 'an unscoped lookup is global too')
   })
 })

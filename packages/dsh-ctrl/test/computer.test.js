@@ -65,6 +65,11 @@ test('the catalog classifies every provider call into observe, background, foreg
   }
   assert.equal(classify('cua_driver_native__click', { foreground: true }).kind, 'foreground')
   assert.equal(classify('cua_driver_native__mystery', {}).kind, 'foreground')
+  assert.equal(classify('cua_run_code', {}).kind, 'foreground')
+  assert.equal(classify('cua', { method: 'toggleMouse', params: {} }).kind, 'background')
+  assert.equal(classify('cua', { method: 'toggleMouse', params: { useSystemInput: true } }).kind, 'foreground')
+  assert.equal(classify('cua', { method: 'click', params: { useSystemInput: true } }).kind, 'foreground')
+  assert.equal(isComputerTool('cua_run_code'), true)
   // not a computer tool
   assert.equal(classify('message_bot', {}), undefined)
   assert.equal(isComputerTool('cua'), true)
@@ -255,6 +260,15 @@ test('macOS consent answerer: grants allow, the card answers, Always records, DS
   assert.deepEqual(await askMouse('w1'), { answers: [{ id: 'cua-mouse-control', selected: ['Deny'] }] })
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
   assert.deepEqual(await askMouse('w1'), { answers: [{ id: 'cua-mouse-control', selected: ['Allow for this session'] }] })
+  // 0.3.0-rc.2 SystemInputControl asks with id 'cua-system-input'
+  const askSystemInput = sessionId => answerer({
+    agent: { id: sessionId },
+    questions: [{ id: 'cua-system-input', intent: { kind: 'approval', approve: 'Allow for this session', reject: 'Deny' }, options: [{ label: 'Allow for this session' }, { label: 'Deny' }] }],
+  }, async () => 'next')
+  assert.equal(await askSystemInput('plain'), 'next')
+  assert.deepEqual(await askSystemInput('w1'), { answers: [{ id: 'cua-system-input', selected: ['Allow for this session'] }] })
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'background' })
+  assert.deepEqual(await askSystemInput('w1'), { answers: [{ id: 'cua-system-input', selected: ['Deny'] }] })
 })
 
 // A fake Cordis plugin mount + the registry the provider registers on.
@@ -264,7 +278,7 @@ function withProvider(ctx, services, { providerName } = {}) {
     const entry = { module, config }
     fibers.push(entry)
     // The registry mount brings the service up; only the provider mount names a provider.
-    if (String(module?.name ?? '').includes('experimental')) {
+    if (/cua-(macos|windows)|experimental/.test(String(module?.name ?? ''))) {
       services.computerUse ??= { providerName: undefined }
       services.computerUse.providerName = providerName ?? 'fake-provider'
     } else services.computerUse ??= { providerName: undefined }
@@ -292,7 +306,11 @@ test('the provider mounts when the switch comes on and reports its status', asyn
   assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'fake-provider' })
   // registry + provider fibers mounted, provider with the platform config
   assert.equal(fibers.length, 2)
-  assert.deepEqual(fibers[1].config, process.platform === 'darwin' ? { agentPreset: false } : {})
+  assert.deepEqual(fibers[1].config, (process.platform === 'darwin' || process.platform === 'win32') ? { agentPreset: false } : {})
+  // a sequential provider-retry after mount completes must be idempotent (not mount twice)
+  await rt.computerEndpoint('provider-retry', {})
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'fake-provider' })
+  assert.equal(fibers.length, 2)
   // switching off disposes the provider
   await rt.computerEndpoint('set-enabled', { enabled: false })
   assert.deepEqual(rt.computerStatus(), { state: 'off' })
@@ -324,7 +342,7 @@ test('provider status: occupied, missing, unsupported, error and retry', async (
   // the status says what to install, at the running DSH's version (#1050)
   const { install } = rt.computerStatus()
   assert.equal(install.packages.length, 1)
-  assert.match(install.packages[0], /^@deepseek-ai\/dsh-experimental-[\w-]+@\d/)
+  assert.match(install.packages[0], /^@deepseek-ai\/dsh-(cua-macos|cua-windows|experimental-[\w-]+)@\d/)
   assert.equal(install.command, `pnpm add ${install.packages[0]}`)
   // without the registry both packages are missing, and the profile folder is named
   services.profileContext = { dir: '/profiles/desktop' }
@@ -362,7 +380,7 @@ test('masking: non-Bot agents and off Bots lose the tools and the sections', asy
   await rt.computerEndpoint('provider-retry', {})
   const w1 = makeAgent('w1')
   const plain = makeAgent('plain')
-  ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
+  ctx.tools.getAll = () => [{ name: 'cua' }, { name: 'bash' }]
   services.agents = { list: () => [w1, plain] }
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'off' })
   // both masked: w1 is off, plain is not a Bot
@@ -394,7 +412,7 @@ test('a plain Session keeps DSH\'s own computer use while the DS Bot switch is o
   const services = { agents: { list: () => [] } }
   ctx.get = name => services[name]
   await rt.load()
-  ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
+  ctx.tools.getAll = () => [{ name: 'cua' }, { name: 'bash' }]
   const call = gateOf(ctx)
   assert.equal(await call('plain', 'cua', { method: 'click', params: {} }), 'allowed')
   assert.equal((await call('w1', 'cua', { method: 'click', params: {} })).kind, 'deny')
@@ -442,9 +460,9 @@ test('Windows Bots that can operate apps are told how input really lands', async
   await rt.computerEndpoint('set-enabled', { enabled: true })
   await rt.computerEndpoint('provider-retry', {})
   const text = () => ctx.sections.get('computer-use:ds-bot').text({ agent: { id: 'w1' } })
-  assert.match(text(), /If the text field supports set_value/)
+  assert.match(text(), /useSystemInput: true/)
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'view' })
-  assert.doesNotMatch(text(), /set_value/)
+  assert.doesNotMatch(text(), /useSystemInput/)
 })
 
 test('the helper is protected by its real bundle id', async () => {

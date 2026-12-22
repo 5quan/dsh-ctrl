@@ -93,7 +93,7 @@ function dshSide() {
 async function loadPlugin(dsh, home, { served } = {}) {
   const ctx = fakeContext({ services: dsh.services })
   Object.assign(ctx, dsh.props)
-  if (served !== undefined) ctx.tools.schemas = () => served.map(name => ({ name }))
+  if (served !== undefined) ctx.tools.getAll = () => served.map(name => ({ name }))
   return { ctx, rt: createRuntime(ctx, { home }) }
 }
 
