@@ -21,6 +21,7 @@ import { t } from './i18n.js'
 // The child slots of the seat, as ui-settings declares their types.
 export const SETTINGS_CHILDREN = {
   'settings.launcher': { kind: 'single', scope: 'root' },
+  'settings.notice': { kind: 'single', scope: 'root' },
   'settings.trigger': { kind: 'single', scope: 'root' },
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
@@ -28,7 +29,13 @@ export const SETTINGS_CHILDREN = {
   'settings.section': { kind: 'list', scope: 'root' },
   'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
   'settings.onboarding': { kind: 'list', scope: 'root' },
+  'settings.general.group': { kind: 'list', scope: 'root' },
   'settings.general.item': { kind: 'list', scope: 'root' },
+  'settings.general.group.display.item': { kind: 'list', scope: 'root' },
+  'settings.general.group.interaction.item': { kind: 'list', scope: 'root' },
+  'settings.general.group.notifications.item': { kind: 'list', scope: 'root' },
+  'settings.general.group.data.item': { kind: 'list', scope: 'root' },
+  'settings.general.group.updates.item': { kind: 'list', scope: 'root' },
 }
 
 // DSH's preview notice keeps its acknowledgement in ui-settings-general's own settings,

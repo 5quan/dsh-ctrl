@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import * as dshMemoryPlugin from '../index.js'
 import * as entityApi from '../src/entities.js'
 import * as historyApi from '../src/history.js'
@@ -77,7 +78,7 @@ test('PBT 1: rollover state machine preserves lease mutual exclusion, immutabili
         yield { type: 'finish', reason: { kind: 'stop' } }
       },
     })
-    root.provide('tools', { register: () => () => {}, get: () => undefined })
+    root.provide('tools', { register: () => () => {}, include: () => () => {}, get: () => undefined })
     root.provide('systemPrompt', { section: () => () => {} })
     root.provide('sessions', { list: () => [], get: () => undefined })
     root.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock-flash' }) })
@@ -234,6 +235,12 @@ test('PBT 2: write guards reject 100% of secrets/injections across all paths and
   root.provide('llm', { async * stream() {} })
   root.provide('tools', {
     register: (def) => { tools.set(def.name, def); return () => tools.delete(def.name) },
+    include: (source) => {
+      for (const def of source.getAll()) tools.set(def.name, def)
+      return () => {
+        for (const def of source.getAll()) tools.delete(def.name)
+      }
+    },
     get: name => tools.get(name),
   })
   root.provide('systemPrompt', { section: () => () => {} })
@@ -405,6 +412,7 @@ test('PBT 3: frozen prefix SHA-256 remains immutable across buffer/card/tail chu
   const root = new Context()
   root.provide('systemPrompt', { section: () => () => {}, tools: () => () => {} })
   await root.plugin(ToolsService)
+  await root.plugin(NativeToolRegistryPlugin)
   root.provide('llm', { async * stream() {} })
   root.provide('sessions', { list: () => [], get: () => undefined })
 
@@ -599,7 +607,7 @@ test('PBT 4: markdown entity/lesson/profile round-trips hold and traversal/journ
     effect: () => {},
     on: () => () => {},
     provide: () => {},
-    tools: { register: () => () => {}, get: () => undefined },
+    tools: { register: () => () => {}, include: () => () => {}, get: () => undefined },
     systemPrompt: { section: () => () => {} },
     sessions: { list: () => [], get: () => undefined },
     llm: {},

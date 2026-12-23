@@ -842,7 +842,7 @@ test('scopeWorkerAgentTools dynamically restricts memory_* tools by role without
       await callTool('ticket_report', { status: 'review', summary: 'Reviewer verified cleanly' })
     },
   })
-  h.ctx.tools = { schemas: () => schemas }
+  h.ctx.tools = { getAll: () => schemas }
 
   await h.runTool('ticket_create', {
     title: 'Memory Sandbox',

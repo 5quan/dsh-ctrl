@@ -136,6 +136,10 @@ test('live volatile updates hot-reload switches in real Cordis without breaking 
       tools.set(def.name, def)
       return () => tools.delete(def.name)
     },
+    include: (source) => {
+      for (const def of source.getAll()) tools.set(def.name, def)
+      return () => { for (const def of source.getAll()) tools.delete(def.name) }
+    },
     get: name => tools.get(name),
   })
   root.provide('systemPrompt', { section: () => () => {} })
@@ -359,7 +363,7 @@ test('resolveModelSelection honors digest.llm / dream.llm > llm > agentDefaultMo
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   })
-  root.provide('tools', { register: () => () => {}, get: () => undefined })
+  root.provide('tools', { register: () => () => {}, include: () => () => {}, get: () => undefined })
   root.provide('systemPrompt', { section: () => () => {} })
   root.provide('sessions', { list: () => [], get: () => undefined })
   root.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'default-p', model: 'default-m' }) })

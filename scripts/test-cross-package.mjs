@@ -20,6 +20,7 @@ registerHooks({
 const { Context } = await import('@deepseek-ai/cordis')
 const { createScope } = await import('@deepseek-ai/dsh-scope')
 const { ToolsService } = await import('@deepseek-ai/dsh-tools')
+const NativeToolRegistryPlugin = await import('@deepseek-ai/dsh-tool-registry-native')
 const dshMemoryPlugin = await import(pathToFileURL(resolve(ROOT, 'packages', 'dsh-memory', 'index.js')).href)
 const dsBotPlugin = await import(pathToFileURL(resolve(ROOT, 'packages', 'dsh-ctrl', 'index.js')).href)
 
@@ -55,6 +56,7 @@ try {
     },
   })
   await root.plugin(ToolsService)
+  await root.plugin(NativeToolRegistryPlugin)
   root.provide('llm', {
     async * stream() {},
     listProviders: () => [],

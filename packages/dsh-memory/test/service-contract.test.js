@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import * as dshMemoryPlugin from '../index.js'
 import * as profileApi from '../src/profile.js'
 
@@ -49,6 +50,12 @@ test('public Cordis service dshMemory and dsh-memory/day-rolled-over contract wo
     register(def) {
       registeredTools.set(def.name, def)
       return () => registeredTools.delete(def.name)
+    },
+    include(source) {
+      for (const def of source.getAll()) registeredTools.set(def.name, def)
+      return () => {
+        for (const def of source.getAll()) registeredTools.delete(def.name)
+      }
     },
     get(name) {
       return registeredTools.get(name)
@@ -305,6 +312,7 @@ test('context USAGE_GUIDANCE hides memory_briefing for restricted agent scope vi
   const root = new Context()
   root.provide('systemPrompt', { section: () => () => {}, tools: () => () => {} })
   await root.plugin(ToolsService)
+  await root.plugin(NativeToolRegistryPlugin)
   root.provide('llm', { async * stream() {} })
   root.provide('sessions', { list: () => [], get: () => undefined })
 

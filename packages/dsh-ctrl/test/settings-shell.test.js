@@ -58,7 +58,11 @@ function dshShellDeclarations() {
   const module = factory(name => (name === 'react' || name === 'react/jsx-runtime' ? react : stub()))
   const children = {}
   const ctx = new Proxy({
-    slots: { inject: (_, fn) => fn(), register: (options) => { Object.assign(children, options.children ?? {}); return () => {} } },
+    slots: {
+      inject: (_, fn) => fn(),
+      register: (options) => { Object.assign(children, options.children ?? {}); return () => {} },
+      registerFactory: (options) => { Object.assign(children, options.children ?? {}); return () => {} },
+    },
     effect: fn => fn(),
     remote: { $host: { isLoopback: false } },
     remoteAccess: { whenAccess: (_, fn) => fn() },

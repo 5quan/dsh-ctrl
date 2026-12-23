@@ -950,10 +950,10 @@ export function install(rt) {
   // Per-Bot connector switches (state.connectors[id].offFor): deny the served
   // tools matching each off connector's prefix. Re-applied on tools/change.
   const maskConnectorTools = (agent, held) => {
-    if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
+    if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.getAll !== 'function') return
     const botId = rt.selfOf(agent.session?.id)
     const prefixes = rt.connectorOffFor?.(botId) ?? []
-    const served = new Set(ctx.tools.schemas(agent).map(schema => schema.name))
+    const served = new Set(ctx.tools.getAll(agent).map(def => def.name))
     const deny = [...served].filter(name => prefixes.some(prefix => name.startsWith(prefix)))
     const before = held.connectorDenied ?? new Set()
     if (deny.length === before.size && deny.every(name => before.has(name))) return
@@ -968,10 +968,10 @@ export function install(rt) {
     }
   }
   const maskChiefMemoryTools = (agent, held) => {
-    if (held.chiefMemoryMasked === true || typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
+    if (held.chiefMemoryMasked === true || typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.getAll !== 'function') return
     const botId = rt.selfOf(agent.session?.id)
     if (!isPublicMainBot(botId)) return
-    const served = new Set(ctx.tools.schemas(agent).map(schema => schema.name))
+    const served = new Set(ctx.tools.getAll(agent).map(def => def.name))
     const deny = CHIEF_HIDDEN_MEMORY_TOOLS.filter(name => served.has(name))
     if (deny.length === 0) return
     held.chiefMemoryMasked = true
@@ -982,11 +982,20 @@ export function install(rt) {
       } catch { /* ignored if owned directly in agent scope */ }
     }
   }
+  let reapplyingMasks = false
   const reapplyToolMasks = () => {
-    for (const held of scoped.values()) {
-      if (held.agent === undefined) continue
-      try { maskConnectorTools(held.agent, held) } catch (error) { rt.warn('ds-bot: connector mask failed: %s', error) }
-      try { maskChiefMemoryTools(held.agent, held) } catch (error) { rt.warn('ds-bot: chief memory mask failed: %s', error) }
+    if (reapplyingMasks) return
+    reapplyingMasks = true
+    try {
+      for (const held of scoped.values()) {
+        if (held.agent === undefined) continue
+        try { maskConnectorTools(held.agent, held) } catch (error) { rt.warn('ds-bot: connector mask failed: %s', error) }
+        try { maskChiefMemoryTools(held.agent, held) } catch (error) { rt.warn('ds-bot: chief memory mask failed: %s', error) }
+      }
+    } catch (error) {
+      rt.warn('ds-bot: reapplying tool masks failed: %s', error)
+    } finally {
+      reapplyingMasks = false
     }
   }
 
@@ -1039,8 +1048,8 @@ export function install(rt) {
     held.agent = agent
     scoped.set(id, held)
     filterBotAssembly(agent, held)
-    if (held.restricted !== true && typeof agent.ctx?.tools?.restrict === 'function') {
-      maskHiddenTools(agent, held, new Set(ctx.tools.schemas(agent).map(schema => schema.name)))
+    if (held.restricted !== true && typeof agent.ctx?.tools?.restrict === 'function' && typeof ctx.tools?.getAll === 'function') {
+      maskHiddenTools(agent, held, new Set(ctx.tools.getAll(agent).map(def => def.name)))
     }
     maskConnectorTools(agent, held)
     maskChiefMemoryTools(agent, held)
@@ -1098,10 +1107,10 @@ export function install(rt) {
     // every step.
     held.unlisted.clear()
     if ((assembled.tools ?? []).some(tool => tool.name === 'run_code')) return assembled
-    if (typeof ctx.tools?.schemas !== 'function') return assembled
+    if (typeof ctx.tools?.getAll !== 'function') return assembled
     try {
       const wanted = new Set(pending)
-      const current = new Map(ctx.tools.schemas(agent).filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))
+      const current = new Map(ctx.tools.getAll(agent).filter(def => wanted.has(def.name)).map(def => [def.name, def]))
       let changed = false
       const tools = (assembled.tools ?? []).map((tool) => {
         const schema = current.get(tool.name)

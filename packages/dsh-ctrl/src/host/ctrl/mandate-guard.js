@@ -1,5 +1,6 @@
 import os from 'node:os'
 import path from 'node:path'
+import { classify } from '../computer/catalog.js'
 
 export const DEFAULT_MAX_WORKER_STEPS = 25
 export const DEFAULT_MAX_WORKER_TOKENS = 200_000
@@ -114,6 +115,8 @@ const WRITE_MUTATING_TOOLS = new Set([
   'mail_send',
   'im_send',
   'send_message',
+  'cua_run_code',
+  'computer_handoff',
 ])
 
 const OUTBOUND_TOOL_PREFIXES = /^(send_|post_|publish_|upload_|email_send|mail_send|smtp_send|im_send|webhook|slack_|discord_|telegram_|feishu_|message_bot|post_to_group|group_relay)/i
@@ -615,6 +618,10 @@ export function isToolAllowedInReadOnly(toolName) {
   const cleanTool = String(toolName ?? '').trim()
   if (!cleanTool) return false
   if (ALWAYS_ALLOWED_TOOLS.has(cleanTool)) return true
+  const computerCall = classify(cleanTool, {})
+  if (computerCall !== undefined) {
+    return computerCall.provider === 'cua-driver' && computerCall.kind === 'observe'
+  }
   if (isShellTool(cleanTool)) return false
   if (WRITE_MUTATING_TOOLS.has(cleanTool)) return false
   if (OUTBOUND_TOOL_PREFIXES.test(cleanTool) || OUTBOUND_TOOL_SUFFIXES.test(cleanTool)) return false
@@ -653,12 +660,21 @@ export function evaluateMandateCall({ toolName, args, mandate, policy: providedP
   }
 
   if (policy.readOnly) {
+    const computerCall = classify(cleanTool, cleanArgs)
     if (shellTool) {
       if (!isReadOnlyShellCommand(cmd)) {
         return {
           allowed: false,
           rule: 'read_only',
           reason: `Shell command "${cmd.slice(0, 120)}" is blocked because ticket mandate is read-only.`,
+        }
+      }
+    } else if (computerCall !== undefined) {
+      if (computerCall.kind !== 'observe') {
+        return {
+          allowed: false,
+          rule: 'read_only',
+          reason: `Tool "${cleanTool} (${computerCall.method}, ${computerCall.kind})" is blocked because ticket mandate is read-only.`,
         }
       }
     } else if (!isReadOnlyToolName(cleanTool)) {
@@ -723,7 +739,7 @@ export function evaluateMandateCall({ toolName, args, mandate, policy: providedP
 function summarizeWorkerCallArgs(args) {
   const first = keys => keys.map(key => args?.[key]).find(value => typeof value === 'string' && value.trim() !== '')
   const text = first(['description', 'justification', 'reason', 'summary'])
-  const code = first(['command', 'cmd', 'script', 'file_path', 'path', 'target_file', 'url', 'to', 'query'])
+  const code = first(['command', 'cmd', 'script', 'file_path', 'path', 'target_file', 'url', 'to', 'query', 'method'])
   return {
     ...(text ? { text: text.trim().slice(0, 300) } : {}),
     ...(code ? { code: code.trim().slice(0, 400) } : {}),

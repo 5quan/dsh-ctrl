@@ -1411,14 +1411,23 @@ export function createToolsApi({
     return true
   }
 
-  function install() {
-    for (const tool of tools) {
-      ctx.effect(
-        () => ctx.tools.register(tool, { when: context => isToolEnabledInContext(tool.name, context) }),
-        `dsh-memory: tool ${tool.name}`,
-      )
-    }
+  const toolByName = new Map(tools.map(tool => [tool.name, tool]))
+  const toolSource = {
+    get(name, scope) {
+      const tool = toolByName.get(name)
+      if (!tool) return undefined
+      if (scope === undefined) return tool
+      return isToolEnabledInContext(tool.name, { agent: scope }) ? tool : undefined
+    },
+    getAll(scope) {
+      if (scope === undefined) return tools
+      return tools.filter(tool => isToolEnabledInContext(tool.name, { agent: scope }))
+    },
   }
 
-  return { install, tools, isToolEnabledInContext }
+  function install() {
+    ctx.effect(() => ctx.tools.include(toolSource), 'dsh-memory: tools')
+  }
+
+  return { install, tools, toolSource, isToolEnabledInContext }
 }

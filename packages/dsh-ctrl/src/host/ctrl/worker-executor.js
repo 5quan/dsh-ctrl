@@ -663,16 +663,16 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
 
   function restrictMemoryTools(workerAgent, workerState) {
     const toolCtx = workerAgent?.ctx?.tools
-    if (typeof toolCtx?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
-    let schemas
+    if (typeof toolCtx?.restrict !== 'function' || typeof ctx.tools?.getAll !== 'function') return
+    let definitions
     try {
-      schemas = ctx.tools.schemas(workerAgent)
+      definitions = ctx.tools.getAll(workerAgent)
     } catch {
       return
     }
-    if (!Array.isArray(schemas)) return
-    for (const schema of schemas) {
-      const name = schema?.name
+    if (!Array.isArray(definitions)) return
+    for (const def of definitions) {
+      const name = def?.name
       if (typeof name !== 'string' || !name.startsWith('memory_')) continue
       if (workerState.kind !== 'reviewer' && WORKER_ALLOWED_MEMORY_TOOL_SET.has(name)) continue
       if (workerState.deniedMemoryTools?.has(name)) continue
@@ -704,13 +704,16 @@ export function createWorkerExecutor(rt, { runCommand = defaultRunCommand, fileE
       'write_file',
       'edit_file',
       'delete_file',
+      'cua',
+      'cua_run_code',
+      'computer_handoff',
     ])
-    if (typeof ctx.tools?.schemas === 'function') {
+    if (typeof ctx.tools?.getAll === 'function') {
       try {
-        const schemas = ctx.tools.schemas(workerAgent)
-        if (Array.isArray(schemas)) {
-          for (const schema of schemas) {
-            const name = schema?.name
+        const definitions = ctx.tools.getAll(workerAgent)
+        if (Array.isArray(definitions)) {
+          for (const def of definitions) {
+            const name = def?.name
             if (typeof name === 'string' && !isToolAllowedInReadOnly(name)) {
               denyNames.add(name)
             }

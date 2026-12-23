@@ -8,6 +8,7 @@ import {
   DEFAULT_MAX_WORKER_STEPS,
   DEFAULT_MAX_WORKER_TOKENS,
   evaluateMandateCall,
+  isToolAllowedInReadOnly,
   parseMandatePolicy,
 } from '../../src/host/ctrl/mandate-guard.js'
 import { fakeContext } from '../fake-ctx.js'
@@ -698,4 +699,64 @@ test('step and token circuit breakers respect stricter cap and transition ticket
   await h.runTool('ticket_dispatch', { id: exactTicket.id, prompt: 'Finish in 2 steps' })
   await waitUntil(() => store.get(exactTicket.id)?.status === 'review' && h.archivedSessions.length === 3)
   assert.equal(store.get(exactTicket.id).status, 'review')
+})
+
+test('evaluateMandateCall and isToolAllowedInReadOnly govern CUA observe vs mutating/foreground calls', () => {
+  const mandate = 'read_only: true'
+  assert.equal(isToolAllowedInReadOnly('cua'), false)
+  assert.equal(isToolAllowedInReadOnly('cua_run_code'), false)
+  assert.equal(isToolAllowedInReadOnly('computer_handoff'), false)
+  assert.equal(isToolAllowedInReadOnly('cua_driver_native__list_windows'), true)
+  assert.equal(isToolAllowedInReadOnly('cua_driver_native__click'), false)
+
+  assert.equal(evaluateMandateCall({
+    toolName: 'cua',
+    args: { method: 'screenshot', params: { appHandle: 'h1', windowId: 1 } },
+    mandate,
+  }).allowed, true)
+  assert.equal(evaluateMandateCall({
+    toolName: 'cua',
+    args: { method: 'getState', params: { appHandle: 'h1' } },
+    mandate,
+  }).allowed, true)
+
+  const clickRes = evaluateMandateCall({
+    toolName: 'cua',
+    args: { method: 'click', params: { appHandle: 'h1', x: 10, y: 20 } },
+    mandate,
+  })
+  assert.equal(clickRes.allowed, false)
+  assert.equal(clickRes.rule, 'read_only')
+
+  const sysInputRes = evaluateMandateCall({
+    toolName: 'cua',
+    args: { method: 'typeText', params: { appHandle: 'h1', text: 'hi' } },
+    mandate,
+  })
+  assert.equal(sysInputRes.allowed, false)
+  assert.equal(sysInputRes.rule, 'read_only')
+
+  const activateRes = evaluateMandateCall({
+    toolName: 'cua',
+    args: { method: 'activate', params: { appHandle: 'h1' } },
+    mandate,
+  })
+  assert.equal(activateRes.allowed, false)
+  assert.equal(activateRes.rule, 'read_only')
+
+  const runCodeRes = evaluateMandateCall({
+    toolName: 'cua_run_code',
+    args: { code: 'await cua.listApps()' },
+    mandate,
+  })
+  assert.equal(runCodeRes.allowed, false)
+  assert.equal(runCodeRes.rule, 'read_only')
+
+  const handoffRes = evaluateMandateCall({
+    toolName: 'computer_handoff',
+    args: { reason: 'login' },
+    mandate,
+  })
+  assert.equal(handoffRes.allowed, false)
+  assert.equal(handoffRes.rule, 'read_only')
 })

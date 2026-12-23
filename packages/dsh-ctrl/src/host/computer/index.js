@@ -15,8 +15,8 @@ import { output } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 const PROVIDER_PACKAGES = {
-  darwin: '@deepseek-ai/dsh-experimental-cua-macos',
-  win32: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
+  darwin: '@deepseek-ai/dsh-cua-macos',
+  win32: '@deepseek-ai/dsh-cua-windows',
   linux: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
 }
 // The provider's prompt section, filtered out of Sessions that get no computer tools.
@@ -33,11 +33,12 @@ const IDLE_GATE_MS = 3_000
 const USER_ACTIVE_STALE_MS = 10_000
 const ALLOW_FOREGROUND_MS = 60_000
 const STEPS_KEPT = 50
-// What the Cua Driver reports as done on Windows is not always what the app received.
+// Native Windows CUA semantics from @deepseek-ai/dsh-cua-windows.
 const WINDOWS_INPUT_NOTES = [
-  '- On Windows, type_text can lose characters in WinUI and UWP apps such as the current Notepad, even when it reports success. If the text field supports set_value, use it and read the text back.',
-  '- On Windows, key combinations can be refused in older Win32 apps. Use the element action or invoke_menu instead of a shortcut.',
-  '- When clicking by element_token, also pass pid and window_id from the same window.',
+  '- On Windows, observe the target window with getState or screenshot before using elementIds or pixel coordinates.',
+  '- Explicit system input (`useSystemInput: true`) requires the intended target window to be in the foreground; background window messages do not change focus.',
+  '- `typeText`, `paste`, and `scroll` always send system input on Windows.',
+  '- Treat `dispatched` as dispatch evidence rather than confirmation; re-observe the window to verify the effect.',
 ]
 const LEVEL_LABEL = { view: 'view only', background: 'background control', foreground: 'foreground control' }
 
@@ -173,12 +174,17 @@ export function install(rt) {
         }
         if (stopped || !enabled()) return
         const existing = service('computerUse').providerName
-        if (existing !== undefined && !mountedByUs) {
-          setProviderStatus({ state: 'occupied', name: String(existing) })
+        if (existing !== undefined) {
+          if (mountedByUs) {
+            setProviderStatus({ state: 'ready', name: String(existing) })
+            refreshComputer()
+          } else {
+            setProviderStatus({ state: 'occupied', name: String(existing) })
+          }
           return
         }
         const provider = await importPackage(name).catch(error => { throw missing(error, [name]) })
-        const config = process.platform === 'darwin' ? { agentPreset: false } : {}
+        const config = (process.platform === 'darwin' || process.platform === 'win32') ? { agentPreset: false } : {}
         const { DS_BOT_RUNTIME_DIR: runtimeDir, DS_BOT_COMPUTER_HELPER_HOME: home } = process.env
         if (process.platform === 'darwin' && runtimeDir && home) {
           try {
@@ -223,8 +229,8 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => (typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
-    .map(schema => schema.name).filter(name => isComputerTool(name))
+  const denyNames = agent => (typeof ctx.tools?.getAll === 'function' ? ctx.tools.getAll(agent) : [])
+    .map(def => def.name).filter(name => isComputerTool(name))
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id
     if (enabled() !== true || providerStatus.state !== 'ready') return false
@@ -670,7 +676,7 @@ export function install(rt) {
   // approvals.js: DSH's own answerer is registered first and would hold the request on
   // a card DS Bot never draws.
   ctx.on('user-questions/request', async function computerConsent(request, next) {
-    const pointerQuestion = request?.questions?.find(item => item?.id === 'cua-mouse-control')
+    const pointerQuestion = request?.questions?.find(item => item?.id === 'cua-system-input' || item?.id === 'cua-mouse-control')
     const question = pointerQuestion ?? request?.questions?.find(item => item?.id === 'cua-app-access')
     const agent = request?.agent
     if (question === undefined || agent === undefined) return next()
@@ -681,7 +687,7 @@ export function install(rt) {
     if (pointerQuestion !== undefined) {
       const allowed = enabled() && levelAllows(levelOf(bot), 'foreground')
       const choice = allowed ? (pointerQuestion.intent?.approve ?? ALLOW_LABEL) : (pointerQuestion.intent?.reject ?? DENY_LABEL)
-      return { answers: [{ id: 'cua-mouse-control', selected: [choice] }] }
+      return { answers: [{ id: pointerQuestion.id, selected: [choice] }] }
     }
     if (!enabled()) return next()
     const app = { name: String(question.intent?.subject?.name ?? ''), icon: question.intent?.subject?.icon }

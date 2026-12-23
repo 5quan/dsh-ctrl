@@ -348,7 +348,7 @@ test('ctrl_briefing defaults settle_now to true, shows honest diffDays & rollove
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const restrictedBySession = new Map()
   const ctx = fakeContext({ services: { dshMemory: mem.service } })
-  ctx.tools.schemas = () => [{ name: 'memory_briefing' }, { name: 'memory_buffer_manage' }]
+  ctx.tools.getAll = () => [{ name: 'memory_briefing' }, { name: 'memory_buffer_manage' }]
 
   const makeAgent = (id) => {
     const denied = []
